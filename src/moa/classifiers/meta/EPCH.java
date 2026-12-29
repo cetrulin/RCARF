@@ -137,10 +137,10 @@ public class EPCH extends AbstractClassifier implements MultiClassClassifier {
 			"0 does not take into account the performance active base classifier explicitely, at the time of the drift; "  + 
 			"1 takes into consideration active classifiers", 2, 0, 2);
 
-	public IntOption warningWindowSizeThresholdOption = new IntOption("WarningWindowSizeThreshold", 'i',
+	public IntOption warningWindowSizeThresholdOption = new IntOption("WarningWindowSizeThreshold", 'W',
 			"Threshold for warning window size that defines a false a alarm.", 300, 1, Integer.MAX_VALUE);
 
-	public FloatOption distThresholdOption = new FloatOption("distThresholdOption", 't',
+	public FloatOption distThresholdOption = new FloatOption("distThresholdOption", 'T',
 			"Max distance allowed between topologies to be considered part of the same group.", 100000, 0, Float.MAX_VALUE);
 	
 	public FlagOption resetTopologyInMerginOption = new FlagOption("resetTopologyInMergin", 'R', 

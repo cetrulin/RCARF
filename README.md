@@ -62,7 +62,7 @@ Main `RCARF` options:
 - `-j`: Worker threads (`0`/`1` = single-threaded for bit-exact reproducibility across runs, `-1` = available CPU cores)
 - `-k`: Drift decision mode (`0` = always switch, `1` = false alarm if background learner is unready, `2` = also false alarm if active model has lowest window error)
 - `-n`: Maximum Concept History size with LUFO eviction (`0` = unlimited; set `> 0` on long streams to bound per-step evaluation cost during warnings)
-- `-r`: Disable recurring concept retrieval (reverts to standard ARF drift resets)
+- `-r`: Disable recurring concept retrieval (reverts to standard ARF drift resets; shadows `AbstractClassifier.randomSeedOption` (`-r`) on the MOA CLI, so set the classifier seed via `setRandomSeed(int)` or task/stream seed flags)
 - `-e`: Optional file path to export warning and drift event logs (disabled when empty or when `-g` is set)
 
 ## Tests

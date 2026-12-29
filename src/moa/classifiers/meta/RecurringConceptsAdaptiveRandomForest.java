@@ -24,9 +24,12 @@ import com.github.javacliparser.IntOption;
 import com.github.javacliparser.MultiChoiceOption;
 import com.github.javacliparser.StringOption;
 import com.yahoo.labs.samoa.instances.Instance;
-import java.io.FileNotFoundException;
+import java.io.IOException;
 import java.io.PrintWriter;
 import java.io.Serializable;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -142,6 +145,10 @@ public class RecurringConceptsAdaptiveRandomForest extends AbstractClassifier im
             'q',
             "Disable background learners and reset active trees immediately on drift.");
 
+    /**
+     * Disables Concept History storage and retrieval. Shadows {@code AbstractClassifier.randomSeedOption}
+     * ({@code -r}) on the MOA CLI; set the classifier seed programmatically via {@code setRandomSeed(int)}.
+     */
     public FlagOption disableRecurringDriftDetectionOption = new FlagOption(
             "disableRecurringDriftDetection",
             'r',
@@ -397,11 +404,13 @@ public class RecurringConceptsAdaptiveRandomForest extends AbstractClassifier im
         String logPath = this.eventsLogFileOption.getValue();
         if (!this.disableEventsLogFileOption.isSet() && logPath != null && !logPath.trim().isEmpty()) {
             try {
-                this.eventsLogFile = new PrintWriter(logPath);
+                this.eventsLogFile = new PrintWriter(
+                        Files.newBufferedWriter(Paths.get(logPath.trim()), StandardCharsets.UTF_8));
                 this.eventsLogFile.println(
                         "#instance;model;event;last-error;#models;#active_warnings;models_on_warning;"
                                 + "applicable_concepts_from_here;recurring_drift_to_history_id");
-            } catch (FileNotFoundException e) {
+            } catch (IOException e) {
+                System.err.println("Warning: could not open eventsLogFile '" + logPath + "': " + e.getMessage());
                 this.eventsLogFile = null;
             }
         } else {
@@ -1038,7 +1047,7 @@ public class RecurringConceptsAdaptiveRandomForest extends AbstractClassifier im
         }
     }
 
-    public class Window implements Serializable {
+    public static class Window implements Serializable {
 
         private static final long serialVersionUID = 1L;
 
