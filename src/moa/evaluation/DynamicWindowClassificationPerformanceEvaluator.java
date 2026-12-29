@@ -32,7 +32,7 @@ import moa.core.Utils;
 
 /**
  * Classification performance evaluator supporting growing or dynamically
- * resized evaluation windows used by {@link moa.classifiers.meta.GroCH} and
+ * resized evaluation windows used by {@code GroCH} and
  * {@link moa.classifiers.meta.RCARF} during drift warning intervals.
  *
  * @author Andres L. Suarez-Cetrulo (suarezcetrulo at gmail dot com)
