@@ -337,11 +337,44 @@ public class RecurringConceptsAdaptiveRandomForest extends AbstractClassifier im
 
     @Override
     public void getModelDescription(StringBuilder out, int indent) {
+        int treeCount = this.ensemble != null ? this.ensemble.length : this.ensembleSizeOption.getValue();
+        int historyCount = (this.conceptHistory != null && this.conceptHistory.historyList != null)
+                ? this.conceptHistory.historyList.size()
+                : 0;
+        out.append("RecurringConceptsAdaptiveRandomForest (trees=")
+                .append(treeCount)
+                .append(", conceptHistory=")
+                .append(historyCount)
+                .append(')');
     }
 
     @Override
     protected Measurement[] getModelMeasurementsImpl() {
-        return null;
+        int warnings = 0;
+        int drifts = 0;
+        if (this.ensemble != null) {
+            for (RCARFBaseLearner member : this.ensemble) {
+                if (member != null) {
+                    warnings += member.numberOfWarningsDetected;
+                    drifts += member.numberOfDriftsDetected;
+                }
+            }
+        }
+        int historyCount = (this.conceptHistory != null && this.conceptHistory.historyList != null)
+                ? this.conceptHistory.historyList.size()
+                : 0;
+        return new Measurement[] {
+            new Measurement("ensemble size", this.ensemble != null ? this.ensemble.length : 0),
+            new Measurement("concept history size", historyCount),
+            new Measurement("warnings detected", warnings),
+            new Measurement("drifts detected", drifts)
+        };
+    }
+
+    protected synchronized void logEventLine(String line) {
+        if (this.eventsLogFile != null) {
+            this.eventsLogFile.println(line);
+        }
     }
 
     protected void initEnsemble(Instance instance) {
@@ -541,21 +574,23 @@ public class RecurringConceptsAdaptiveRandomForest extends AbstractClassifier im
 
         public void reset() {
             if (this.useBkgLearner && this.bkgLearner != null) {
-                if (this.useRecurringLearner) {
-                    conceptHistory.modelsOnWarning.put(this.indexOriginal, false);
-                    if (conceptHistory.historyList != null && !conceptHistory.historyList.isEmpty()) {
-                        for (Concept oldModel : conceptHistory.historyList.values()) {
-                            if (oldModel.ConceptLearner.internalWindowEvaluator != null
-                                    && oldModel.ConceptLearner.internalWindowEvaluator.containsIndex(
-                                            this.indexOriginal)) {
-                                oldModel.ConceptLearner.internalWindowEvaluator.deleteModel(this.indexOriginal);
+                if (this.useRecurringLearner && conceptHistory != null) {
+                    synchronized (conceptHistory) {
+                        conceptHistory.modelsOnWarning.put(this.indexOriginal, false);
+                        if (conceptHistory.historyList != null && !conceptHistory.historyList.isEmpty()) {
+                            for (Concept oldModel : conceptHistory.historyList.values()) {
+                                if (oldModel.ConceptLearner.internalWindowEvaluator != null
+                                        && oldModel.ConceptLearner.internalWindowEvaluator.containsIndex(
+                                                this.indexOriginal)) {
+                                    oldModel.ConceptLearner.internalWindowEvaluator.deleteModel(this.indexOriginal);
+                                }
                             }
                         }
-                    }
-                    if (this.tmpCopyOfModel != null) {
-                        this.tmpCopyOfModel.addHistoryID(conceptHistory.nextID());
-                        conceptHistory.addConcept(this.tmpCopyOfModel);
-                        this.tmpCopyOfModel = null;
+                        if (this.tmpCopyOfModel != null) {
+                            this.tmpCopyOfModel.addHistoryID(conceptHistory.nextID());
+                            conceptHistory.addConcept(this.tmpCopyOfModel);
+                            this.tmpCopyOfModel = null;
+                        }
                     }
 
                     this.bkgLearner.windowProperties.setSize(
@@ -616,7 +651,7 @@ public class RecurringConceptsAdaptiveRandomForest extends AbstractClassifier im
                 }
             }
             if (eventsLogFile != null && conceptHistory != null) {
-                eventsLogFile.println(
+                logEventLine(
                         instancesSeen
                                 + ";"
                                 + this.indexOriginal
@@ -661,48 +696,50 @@ public class RecurringConceptsAdaptiveRandomForest extends AbstractClassifier im
 
         public void startWarningWindow() {
             this.bkgLearner = null;
-            if (this.useRecurringLearner) {
+            if (this.useRecurringLearner && conceptHistory != null) {
                 this.internalWindowEvaluator = null;
-                conceptHistory.modelsOnWarning.put(this.indexOriginal, true);
-                if (conceptHistory.historyList != null && !conceptHistory.historyList.isEmpty()) {
-                    for (Concept oldModel : conceptHistory.historyList.values()) {
-                        if (oldModel.ConceptLearner.internalWindowEvaluator != null) {
-                            oldModel.ConceptLearner.internalWindowEvaluator.addModel(
-                                    this.indexOriginal, this.lastError, this.windowProperties.windowSize);
-                        } else {
-                            DynamicWindowClassificationPerformanceEvaluator tmpInternalWindow =
-                                    new DynamicWindowClassificationPerformanceEvaluator(
-                                            this.windowProperties.getSize(),
-                                            this.windowProperties.getIncrements(),
-                                            this.windowProperties.getMinSize(),
-                                            this.lastError,
-                                            this.windowProperties.getDecisionThreshold(),
-                                            this.windowProperties.getDynamicWindowInOldModelsFlag(),
-                                            this.windowProperties.getResizingPolicy(),
-                                            this.indexOriginal,
-                                            "created for old-retrieved classifier in ensembleIndex #"
-                                                    + this.indexOriginal);
-                            tmpInternalWindow.reset();
-                            oldModel.ConceptLearner.internalWindowEvaluator = tmpInternalWindow;
+                synchronized (conceptHistory) {
+                    conceptHistory.modelsOnWarning.put(this.indexOriginal, true);
+                    if (conceptHistory.historyList != null && !conceptHistory.historyList.isEmpty()) {
+                        for (Concept oldModel : conceptHistory.historyList.values()) {
+                            if (oldModel.ConceptLearner.internalWindowEvaluator != null) {
+                                oldModel.ConceptLearner.internalWindowEvaluator.addModel(
+                                        this.indexOriginal, this.lastError, this.windowProperties.windowSize);
+                            } else {
+                                DynamicWindowClassificationPerformanceEvaluator tmpInternalWindow =
+                                        new DynamicWindowClassificationPerformanceEvaluator(
+                                                this.windowProperties.getSize(),
+                                                this.windowProperties.getIncrements(),
+                                                this.windowProperties.getMinSize(),
+                                                this.lastError,
+                                                this.windowProperties.getDecisionThreshold(),
+                                                this.windowProperties.getDynamicWindowInOldModelsFlag(),
+                                                this.windowProperties.getResizingPolicy(),
+                                                this.indexOriginal,
+                                                "created for old-retrieved classifier in ensembleIndex #"
+                                                        + this.indexOriginal);
+                                tmpInternalWindow.reset();
+                                oldModel.ConceptLearner.internalWindowEvaluator = tmpInternalWindow;
+                            }
                         }
                     }
-                }
-                if (eventsLogFile != null) {
-                    eventsLogFile.println(
-                            this.lastWarningOn
-                                    + ";"
-                                    + this.indexOriginal
-                                    + ";WARNING-START;"
-                                    + this.evaluator.getFractionIncorrectlyClassified()
-                                    + ";"
-                                    + conceptHistory.modelsOnWarning.size()
-                                    + ";"
-                                    + conceptHistory.getNumberOfActiveWarnings()
-                                    + ";"
-                                    + conceptHistory.modelsOnWarning
-                                    + ";"
-                                    + conceptHistory.historyList.keySet().toString()
-                                    + ";N/A");
+                    if (eventsLogFile != null) {
+                        logEventLine(
+                                this.lastWarningOn
+                                        + ";"
+                                        + this.indexOriginal
+                                        + ";WARNING-START;"
+                                        + this.evaluator.getFractionIncorrectlyClassified()
+                                        + ";"
+                                        + conceptHistory.modelsOnWarning.size()
+                                        + ";"
+                                        + conceptHistory.getNumberOfActiveWarnings()
+                                        + ";"
+                                        + conceptHistory.modelsOnWarning
+                                        + ";"
+                                        + conceptHistory.historyList.keySet().toString()
+                                        + ";N/A");
+                    }
                 }
             }
 
@@ -750,30 +787,55 @@ public class RecurringConceptsAdaptiveRandomForest extends AbstractClassifier im
         }
 
         public void selectNewActiveModel() {
-            HashMap<Integer, Double> ranking = new HashMap<Integer, Double>();
-            for (Concept auxConcept : conceptHistory.historyList.values()) {
-                if (auxConcept.ConceptLearner.internalWindowEvaluator != null
-                        && auxConcept.ConceptLearner.internalWindowEvaluator.containsIndex(this.indexOriginal)) {
-                    ranking.put(
-                            auxConcept.getHistoryIndex(),
-                            auxConcept.ConceptLearner.internalWindowEvaluator.getFractionIncorrectlyClassified(
-                                    this.indexOriginal));
-                }
+            if (conceptHistory == null) {
+                return;
             }
+            synchronized (conceptHistory) {
+                HashMap<Integer, Double> ranking = new HashMap<Integer, Double>();
+                for (Concept auxConcept : conceptHistory.historyList.values()) {
+                    if (auxConcept.ConceptLearner.internalWindowEvaluator != null
+                            && auxConcept.ConceptLearner.internalWindowEvaluator.containsIndex(
+                                    this.indexOriginal)) {
+                        ranking.put(
+                                auxConcept.getHistoryIndex(),
+                                auxConcept.ConceptLearner.internalWindowEvaluator
+                                        .getFractionIncorrectlyClassified(this.indexOriginal));
+                    }
+                }
 
-            if (!ranking.isEmpty()) {
-                if (this.bkgLearner != null
-                        && Collections.min(ranking.values())
-                                <= this.bkgLearner.internalWindowEvaluator.getFractionIncorrectlyClassified(
-                                        this.bkgLearner.indexOriginal)) {
-                    Integer bestKey = getMinKey(ranking);
-                    Concept chosen = conceptHistory.historyList.get(bestKey);
-                    if (eventsLogFile != null && chosen != null) {
-                        eventsLogFile.println(
+                if (!ranking.isEmpty()) {
+                    if (this.bkgLearner != null
+                            && Collections.min(ranking.values())
+                                    <= this.bkgLearner.internalWindowEvaluator.getFractionIncorrectlyClassified(
+                                            this.bkgLearner.indexOriginal)) {
+                        Integer bestKey = getMinKey(ranking);
+                        Concept chosen = conceptHistory.historyList.get(bestKey);
+                        if (eventsLogFile != null && chosen != null) {
+                            logEventLine(
+                                    this.lastDriftOn
+                                            + ";"
+                                            + this.indexOriginal
+                                            + ";RECURRING DRIFT;"
+                                            + this.evaluator.getFractionIncorrectlyClassified()
+                                            + ";"
+                                            + conceptHistory.modelsOnWarning.size()
+                                            + ";"
+                                            + conceptHistory.getNumberOfActiveWarnings()
+                                            + ";"
+                                            + conceptHistory.modelsOnWarning
+                                            + ";N/A;"
+                                            + chosen.ensembleIndex);
+                        }
+                        RCARFBaseLearner extracted = conceptHistory.extractConcept(bestKey);
+                        if (extracted != null) {
+                            this.bkgLearner = extracted;
+                        }
+                    } else if (eventsLogFile != null) {
+                        logEventLine(
                                 this.lastDriftOn
                                         + ";"
                                         + this.indexOriginal
-                                        + ";RECURRING DRIFT;"
+                                        + ";DRIFT TO BKG MODEL;"
                                         + this.evaluator.getFractionIncorrectlyClassified()
                                         + ";"
                                         + conceptHistory.modelsOnWarning.size()
@@ -781,15 +843,10 @@ public class RecurringConceptsAdaptiveRandomForest extends AbstractClassifier im
                                         + conceptHistory.getNumberOfActiveWarnings()
                                         + ";"
                                         + conceptHistory.modelsOnWarning
-                                        + ";N/A;"
-                                        + chosen.ensembleIndex);
-                    }
-                    RCARFBaseLearner extracted = conceptHistory.extractConcept(bestKey);
-                    if (extracted != null) {
-                        this.bkgLearner = extracted;
+                                        + ";N/A;N/A");
                     }
                 } else if (eventsLogFile != null) {
-                    eventsLogFile.println(
+                    logEventLine(
                             this.lastDriftOn
                                     + ";"
                                     + this.indexOriginal
@@ -803,20 +860,6 @@ public class RecurringConceptsAdaptiveRandomForest extends AbstractClassifier im
                                     + conceptHistory.modelsOnWarning
                                     + ";N/A;N/A");
                 }
-            } else if (eventsLogFile != null) {
-                eventsLogFile.println(
-                        this.lastDriftOn
-                                + ";"
-                                + this.indexOriginal
-                                + ";DRIFT TO BKG MODEL;"
-                                + this.evaluator.getFractionIncorrectlyClassified()
-                                + ";"
-                                + conceptHistory.modelsOnWarning.size()
-                                + ";"
-                                + conceptHistory.getNumberOfActiveWarnings()
-                                + ";"
-                                + conceptHistory.modelsOnWarning
-                                + ";N/A;N/A");
             }
         }
 

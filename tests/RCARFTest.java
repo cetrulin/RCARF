@@ -159,23 +159,30 @@ public class RCARFTest {
             b.trainOnInstance(inst.copy());
         }
         assert inspectMaxTimesUsed(a) > 0 : "Expected LUFO timesUsed increment on recurring retrieval";
+        Method measMethod = RCARF.class.getDeclaredMethod("getModelMeasurementsImpl");
+        measMethod.setAccessible(true);
+        assert ((Object[]) measMethod.invoke(a)).length == 4 : "Expected 4 RCARF telemetry measurements";
+        StringBuilder desc = new StringBuilder();
+        a.getModelDescription(desc, 0);
+        assert desc.toString().contains("RCARF") : "Expected non-empty RCARF model description";
         RCARF aCopy = (RCARF) a.copy();
         assert aCopy != null && aCopy.getVotesForInstance(data[0].copy()).length > 0 : "RCARF.copy() failed";
 
-        // 5. Multi-threaded RCARF (-j 4) + RecurringConceptsAdaptiveRandomForest (.copy() + LUFO)
+        // 5. High-contention multi-threaded RCARF (-j 4) + RecurringConceptsAdaptiveRandomForest (.copy() + LUFO)
         RCARF mt = new RCARF();
-        mt.ensembleSizeOption.setValue(6);
+        mt.ensembleSizeOption.setValue(8);
         mt.numberOfJobsOption.setValue(4);
         mt.setRandomSeed(42);
-        mt.warningDetectionMethodOption.setValueViaCLIString("ADWINChangeDetector -a 0.01");
-        mt.driftDetectionMethodOption.setValueViaCLIString("ADWINChangeDetector -a 0.001");
+        mt.warningDetectionMethodOption.setValueViaCLIString("ADWINChangeDetector -a 0.05");
+        mt.driftDetectionMethodOption.setValueViaCLIString("ADWINChangeDetector -a 0.02");
         mt.setModelContext(hdr);
         mt.prepareForUse();
         mt.resetLearning();
-        for (int i = 0; i < 600; i++) {
+        for (int i = 0; i < data.length; i++) {
             mt.getVotesForInstance(data[i].copy());
             mt.trainOnInstance(data[i].copy());
         }
+        assert ((Object[]) measMethod.invoke(mt)).length == 4 : "Expected multithreaded RCARF measurements";
         mt.resetLearning();
 
         RecurringConceptsAdaptiveRandomForest legacy = new RecurringConceptsAdaptiveRandomForest();
