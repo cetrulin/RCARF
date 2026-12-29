@@ -1278,8 +1278,14 @@ public class EPCH extends AbstractClassifier implements MultiClassClassifier {
 			// inverting parameter without mutating caller's FlagOption
 			this.classAsAttributeOption.setValue(!classNotAsAttributeOption.isSet());
 			
-			this.learner = new GNG(this.GNGLambdaOption, this.alfaOption, this.maxAgeOption, this.constantOption,
-					this.BepsilonOption, this.NepsilonOption, this.classAsAttributeOption);
+			this.learner = new GNG();
+			this.learner.lambdaOption = this.GNGLambdaOption;
+			this.learner.alfaOption = this.alfaOption;
+			this.learner.maxAgeOption = this.maxAgeOption;
+			this.learner.constantOption = this.constantOption;
+			this.learner.BepsilonOption = this.BepsilonOption;
+			this.learner.NepsilonOption = this.NepsilonOption;
+			this.learner.classAsAttributeOption = this.classAsAttributeOption;
 		}
 		
 		protected void resetLearningImpl() {

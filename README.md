@@ -28,7 +28,7 @@ src/
 - `RCARF`: Base-learner agnostic (`-l`) recurring-concept ensemble using dynamically resized comparison windows, configurable drift decision modes (`-k 0|1|2`), and optional LUFO Concept History bounding (`-n`).
 - `EvolvingRCARF`: Assigns heterogeneous ADWIN drift and warning sensitivities across ensemble slots through `EvolvingADWINChangeDetector` (backed by MOA's built-in `ADWIN` estimator).
 - `RecurringConceptsAdaptiveRandomForest`: Earlier `ARFHoeffdingTree`-specific version of `RCARF` kept for reference.
-- `EPCHsingle` / `EPCH`: Historical prototypes of GroCH preserved from the thesis codebase (require `moa.classifiers.igngsvm.gng.*` from `groch-moa` tag `v0.5-moa2017.06`).
+- `EPCHsingle` / `EPCH`: Historical prototypes of GroCH preserved from the thesis codebase (require `moa.classifiers.igngsvm.gng.*`, `moa.classifiers.lazy.neighboursearch.*`, `moa.classifiers.meta.MahalanobisDistanceSingleMatrix`, and `weka.core.*` from `groch-moa` tag `v0.5-moa2017.06`).
 
 ## Requirements
 
