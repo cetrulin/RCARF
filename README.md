@@ -59,9 +59,9 @@ java -Xmx2g -cp "build:path/to/moa.jar:path/to/lib/*" moa.DoTask \
 Main `RCARF` options:
 - `-l`: Base learner (default `trees.ARFHoeffdingTree -e 2000000 -g 50 -c 0.01`)
 - `-s`: Ensemble size (default `10`)
-- `-j`: Worker threads (`0`/`1` = single-threaded, `-1` = available CPU cores)
+- `-j`: Worker threads (`0`/`1` = single-threaded for bit-exact reproducibility across runs, `-1` = available CPU cores)
 - `-k`: Drift decision mode (`0` = always switch, `1` = false alarm if background learner is unready, `2` = also false alarm if active model has lowest window error)
-- `-n`: Maximum Concept History size with LUFO eviction (`0` = unlimited)
+- `-n`: Maximum Concept History size with LUFO eviction (`0` = unlimited; set `> 0` on long streams to bound per-step evaluation cost during warnings)
 - `-r`: Disable recurring concept retrieval (reverts to standard ARF drift resets)
 - `-e`: Optional file path to export warning and drift event logs (disabled when empty or when `-g` is set)
 

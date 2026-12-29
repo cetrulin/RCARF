@@ -187,8 +187,9 @@ public class RCARFTest {
 
         RecurringConceptsAdaptiveRandomForest legacy = new RecurringConceptsAdaptiveRandomForest();
         legacy.ensembleSizeOption.setValue(4);
-        legacy.numberOfJobsOption.setValue(1);
+        legacy.numberOfJobsOption.setValue(2);
         legacy.maxConceptHistorySizeOption.setValue(2);
+        legacy.rememberConceptWindowOption.set();
         legacy.setRandomSeed(42);
         legacy.warningDetectionMethodOption.setValueViaCLIString("ADWINChangeDetector -a 0.01");
         legacy.driftDetectionMethodOption.setValueViaCLIString("ADWINChangeDetector -a 0.001");
@@ -204,6 +205,9 @@ public class RCARFTest {
                 (RecurringConceptsAdaptiveRandomForest) legacy.copy();
         assert legacyCopy != null && legacyCopy.getVotesForInstance(data[0].copy()).length > 0
                 : "RecurringConceptsAdaptiveRandomForest.copy() failed";
+        legacyCopy.trainOnInstance(data[0].copy());
+        legacy.resetLearning();
+        legacyCopy.resetLearning();
 
         System.out.println("All RCARF tests passed.");
     }

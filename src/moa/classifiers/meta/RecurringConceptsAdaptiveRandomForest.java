@@ -110,7 +110,7 @@ public class RecurringConceptsAdaptiveRandomForest extends AbstractClassifier im
     public IntOption numberOfJobsOption = new IntOption(
             "numberOfJobs",
             'j',
-            "Total number of concurrent jobs used for processing (-1 = as much as possible, 0 = do not use multithreading).",
+            "Total number of concurrent jobs (-1 = available processors, 0 or 1 = single-threaded for bit-exact reproducibility).",
             1,
             -1,
             Integer.MAX_VALUE);
@@ -199,7 +199,7 @@ public class RecurringConceptsAdaptiveRandomForest extends AbstractClassifier im
     public IntOption maxConceptHistorySizeOption = new IntOption(
             "maxConceptHistorySize",
             'n',
-            "Maximum concepts stored in Concept History with LUFO eviction (0 = unlimited).",
+            "Maximum concepts stored in Concept History with LUFO eviction (0 = unlimited; set > 0 on long streams to bound warning cost).",
             0,
             0,
             Integer.MAX_VALUE);
@@ -229,10 +229,14 @@ public class RecurringConceptsAdaptiveRandomForest extends AbstractClassifier im
         this.evaluator = new BasicClassificationPerformanceEvaluator();
         this.conceptHistory = null;
 
+        initExecutorIfNeeded();
+    }
+
+    private void initExecutorIfNeeded() {
         int numberOfJobs = (this.numberOfJobsOption.getValue() == -1)
                 ? Runtime.getRuntime().availableProcessors()
                 : this.numberOfJobsOption.getValue();
-        if (numberOfJobs != SINGLE_THREAD && numberOfJobs != 1) {
+        if (numberOfJobs != SINGLE_THREAD && numberOfJobs != 1 && this.executor == null) {
             this.executor = Executors.newFixedThreadPool(numberOfJobs);
         }
     }
@@ -255,6 +259,7 @@ public class RecurringConceptsAdaptiveRandomForest extends AbstractClassifier im
         if (this.ensemble == null) {
             initEnsemble(instance);
         }
+        initExecutorIfNeeded();
 
         if (!this.disableRecurringDriftDetectionOption.isSet()
                 && this.conceptHistory != null
@@ -593,11 +598,18 @@ public class RecurringConceptsAdaptiveRandomForest extends AbstractClassifier im
                         }
                     }
 
-                    this.bkgLearner.windowProperties.setSize(
-                            this.bkgLearner.windowProperties.rememberWindowSize
-                                    ? this.bkgLearner.internalWindowEvaluator.getWindowSize(
-                                            this.bkgLearner.indexOriginal)
-                                    : this.bkgLearner.windowProperties.windowDefaultSize);
+                    int inheritedSize = this.bkgLearner.windowProperties.windowDefaultSize;
+                    if (this.bkgLearner.windowProperties.rememberWindowSize
+                            && this.bkgLearner.internalWindowEvaluator != null) {
+                        if (this.bkgLearner.internalWindowEvaluator.containsIndex(this.indexOriginal)) {
+                            inheritedSize = this.bkgLearner.internalWindowEvaluator.getWindowSize(this.indexOriginal);
+                        } else if (this.bkgLearner.internalWindowEvaluator.containsIndex(
+                                this.bkgLearner.indexOriginal)) {
+                            inheritedSize = this.bkgLearner.internalWindowEvaluator.getWindowSize(
+                                    this.bkgLearner.indexOriginal);
+                        }
+                    }
+                    this.bkgLearner.windowProperties.setSize(inheritedSize);
                     this.windowProperties = this.bkgLearner.windowProperties;
                     this.internalWindowEvaluator = null;
                 }
