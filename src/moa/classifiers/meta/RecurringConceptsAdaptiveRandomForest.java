@@ -244,7 +244,11 @@ public class RecurringConceptsAdaptiveRandomForest extends AbstractClassifier im
                 ? Runtime.getRuntime().availableProcessors()
                 : this.numberOfJobsOption.getValue();
         if (numberOfJobs != SINGLE_THREAD && numberOfJobs != 1 && this.executor == null) {
-            this.executor = Executors.newFixedThreadPool(numberOfJobs);
+            this.executor = Executors.newFixedThreadPool(numberOfJobs, r -> {
+                Thread t = Executors.defaultThreadFactory().newThread(r);
+                t.setDaemon(true);
+                return t;
+            });
         }
     }
 
@@ -405,7 +409,7 @@ public class RecurringConceptsAdaptiveRandomForest extends AbstractClassifier im
         if (!this.disableEventsLogFileOption.isSet() && logPath != null && !logPath.trim().isEmpty()) {
             try {
                 this.eventsLogFile = new PrintWriter(
-                        Files.newBufferedWriter(Paths.get(logPath.trim()), StandardCharsets.UTF_8));
+                        Files.newBufferedWriter(Paths.get(logPath.trim()), StandardCharsets.UTF_8), true);
                 this.eventsLogFile.println(
                         "#instance;model;event;last-error;#models;#active_warnings;models_on_warning;"
                                 + "applicable_concepts_from_here;recurring_drift_to_history_id");
@@ -1001,7 +1005,7 @@ public class RecurringConceptsAdaptiveRandomForest extends AbstractClassifier im
         }
     }
 
-    public class Concept implements Serializable {
+    public static class Concept implements Serializable {
 
         private static final long serialVersionUID = 1L;
 

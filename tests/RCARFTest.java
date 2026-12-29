@@ -183,7 +183,7 @@ public class RCARFTest {
             mt.trainOnInstance(data[i].copy());
         }
         assert ((Object[]) measMethod.invoke(mt)).length == 4 : "Expected multithreaded RCARF measurements";
-        mt.resetLearning();
+        mt.closeResources();
 
         RecurringConceptsAdaptiveRandomForest legacy = new RecurringConceptsAdaptiveRandomForest();
         legacy.ensembleSizeOption.setValue(4);
@@ -206,8 +206,8 @@ public class RCARFTest {
         assert legacyCopy != null && legacyCopy.getVotesForInstance(data[0].copy()).length > 0
                 : "RecurringConceptsAdaptiveRandomForest.copy() failed";
         legacyCopy.trainOnInstance(data[0].copy());
-        legacy.resetLearning();
-        legacyCopy.resetLearning();
+        legacy.closeResources();
+        legacyCopy.closeResources();
 
         System.out.println("All RCARF tests passed.");
     }
