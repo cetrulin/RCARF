@@ -19,7 +19,6 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
-          cache: maven
 
       - name: Fetch MOA ${{ matrix.moa_version }} dependencies
         run: |
