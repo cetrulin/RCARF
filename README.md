@@ -77,4 +77,4 @@ java -ea -cp "build:path/to/moa.jar:path/to/lib/*" RCARFTest
 ## Reproducibility Notes
 
 - Commit `fdbdc49` preserves bit-exact parity with the original thesis snapshots while fixing thread-safety and static `ConceptHistory` sharing.
-- Later commits on `master` include deep concept copying, aligned dynamic window error comparisons (`Integer.equals` for windows above 127), `EvolvingADWINChangeDetector` delegation to MOA's `ADWIN`, serialization support (`copy()`), resource cleanup, and active `timesUsed` tracking for LUFO eviction (`-n`).
+- Later commits include deep concept copying, aligned dynamic window error comparisons (`Integer.equals` for windows above 127), `EvolvingADWINChangeDetector` delegation to MOA's `ADWIN`, serialization support (`copy()`), resource cleanup, and active `timesUsed` tracking for LUFO eviction (`-n`).

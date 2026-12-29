@@ -41,6 +41,9 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import moa.classifiers.AbstractClassifier;
 import moa.classifiers.MultiClassClassifier;
@@ -224,6 +227,7 @@ public class RecurringConceptsAdaptiveRandomForest extends AbstractClassifier im
     protected BasicClassificationPerformanceEvaluator evaluator;
 
     private transient ExecutorService executor;
+    private transient int activeExecutorJobs;
     protected ConceptHistory conceptHistory;
     protected transient PrintWriter eventsLogFile;
 
@@ -243,13 +247,37 @@ public class RecurringConceptsAdaptiveRandomForest extends AbstractClassifier im
         int numberOfJobs = (this.numberOfJobsOption.getValue() == -1)
                 ? Runtime.getRuntime().availableProcessors()
                 : this.numberOfJobsOption.getValue();
-        if (numberOfJobs != SINGLE_THREAD && numberOfJobs != 1 && this.executor == null) {
-            this.executor = Executors.newFixedThreadPool(numberOfJobs, r -> {
-                Thread t = Executors.defaultThreadFactory().newThread(r);
-                t.setDaemon(true);
-                return t;
-            });
+        if (numberOfJobs <= 1) {
+            if (this.executor != null) {
+                this.executor.shutdownNow();
+                this.executor = null;
+                this.activeExecutorJobs = 0;
+            }
+            return;
         }
+        if (this.executor == null || this.activeExecutorJobs != numberOfJobs) {
+            if (this.executor != null) {
+                this.executor.shutdownNow();
+            }
+            ThreadPoolExecutor pool = new ThreadPoolExecutor(
+                    numberOfJobs,
+                    numberOfJobs,
+                    5L,
+                    TimeUnit.SECONDS,
+                    new LinkedBlockingQueue<Runnable>(),
+                    r -> {
+                        Thread t = Executors.defaultThreadFactory().newThread(r);
+                        t.setDaemon(true);
+                        return t;
+                    });
+            pool.allowCoreThreadTimeOut(true);
+            this.executor = pool;
+            this.activeExecutorJobs = numberOfJobs;
+        }
+    }
+
+    private synchronized ChangeDetector copyPreparedDetector(ClassOption option) {
+        return ((ChangeDetector) getPreparedClassOption(option)).copy();
     }
 
     public void closeResources() {
@@ -257,6 +285,7 @@ public class RecurringConceptsAdaptiveRandomForest extends AbstractClassifier im
             this.executor.shutdownNow();
             this.executor = null;
         }
+        this.activeExecutorJobs = 0;
         if (this.eventsLogFile != null) {
             this.eventsLogFile.flush();
             this.eventsLogFile.close();
@@ -547,11 +576,11 @@ public class RecurringConceptsAdaptiveRandomForest extends AbstractClassifier im
 
             if (this.useDriftDetector) {
                 this.driftOption = driftOption;
-                this.driftDetectionMethod = ((ChangeDetector) getPreparedClassOption(this.driftOption)).copy();
+                this.driftDetectionMethod = copyPreparedDetector(this.driftOption);
             }
             if (this.useBkgLearner) {
                 this.warningOption = warningOption;
-                this.warningDetectionMethod = ((ChangeDetector) getPreparedClassOption(this.warningOption)).copy();
+                this.warningDetectionMethod = copyPreparedDetector(this.warningOption);
             }
             if (useRecurringLearner) {
                 this.windowProperties = windowProperties;
@@ -637,7 +666,7 @@ public class RecurringConceptsAdaptiveRandomForest extends AbstractClassifier im
                 this.classifier.resetLearning();
                 this.createdOn = instancesSeen;
                 this.timesUsed = 0;
-                this.driftDetectionMethod = ((ChangeDetector) getPreparedClassOption(this.driftOption)).copy();
+                this.driftDetectionMethod = copyPreparedDetector(this.driftOption);
             }
             this.evaluator.reset();
         }
@@ -769,7 +798,7 @@ public class RecurringConceptsAdaptiveRandomForest extends AbstractClassifier im
             }
 
             createBkgModel();
-            this.warningDetectionMethod = ((ChangeDetector) getPreparedClassOption(this.warningOption)).copy();
+            this.warningDetectionMethod = copyPreparedDetector(this.warningOption);
         }
 
         public void createBkgModel() {

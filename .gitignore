@@ -2,6 +2,7 @@
 *.class
 *.jar
 build/
+build-docs/
 out/
 target/
 

@@ -121,6 +121,13 @@ public class RCARFTest {
         ev.addResult(new InstanceExample(data[0]), correctVote);
         assert ev.containsIndex(0) && ev.containsIndex(1) : "First addResult wiped pre-added model";
         assert ev.getWindowSize(0) == 205 : "Expected window growth > 127 to 205, got " + ev.getWindowSize(0);
+        assert Math.abs(ev.getTotalWeightObserved() - 1.0) < 1e-12 : "Expected totalWeightObserved == 1.0";
+        Instance weighted = data[0].copy();
+        weighted.setWeight(3.0);
+        ev.addResult(new InstanceExample(weighted), correctVote);
+        assert Math.abs(ev.getTotalWeightObserved() - 4.0) < 1e-12 : "Expected totalWeightObserved == 4.0";
+        assert ev.getFractionCorrectlyClassified(0) <= 1.0 && ev.getFractionIncorrectlyClassified(0) >= 0.0
+                : "Weighted accuracy exceeded [0, 1]";
 
         // 3. EvolvingRCARF with ensembleSize < 5, no stray default log file, and .copy() serialization
         File defaultLog = new File("./RCARF_events_log.txt");
@@ -183,6 +190,8 @@ public class RCARFTest {
             mt.trainOnInstance(data[i].copy());
         }
         assert ((Object[]) measMethod.invoke(mt)).length == 4 : "Expected multithreaded RCARF measurements";
+        mt.numberOfJobsOption.setValue(1);
+        mt.trainOnInstance(data[0].copy());
         mt.closeResources();
 
         RecurringConceptsAdaptiveRandomForest legacy = new RecurringConceptsAdaptiveRandomForest();

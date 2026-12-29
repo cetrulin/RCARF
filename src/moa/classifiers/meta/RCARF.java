@@ -40,6 +40,9 @@ import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import moa.classifiers.AbstractClassifier;
 import moa.classifiers.Classifier;
@@ -241,6 +244,7 @@ public class RCARF extends AbstractClassifier implements MultiClassClassifier {
     protected ConceptHistory conceptHistory;
 
     private transient ExecutorService executor;
+    private transient int activeExecutorJobs;
     transient PrintWriter eventsLogFile;
 
     @Override
@@ -259,6 +263,7 @@ public class RCARF extends AbstractClassifier implements MultiClassClassifier {
             this.executor.shutdownNow();
             this.executor = null;
         }
+        this.activeExecutorJobs = 0;
         if (this.eventsLogFile != null) {
             this.eventsLogFile.flush();
             this.eventsLogFile.close();
@@ -270,13 +275,37 @@ public class RCARF extends AbstractClassifier implements MultiClassClassifier {
         int numberOfJobs = (this.numberOfJobsOption.getValue() == -1)
                 ? Runtime.getRuntime().availableProcessors()
                 : this.numberOfJobsOption.getValue();
-        if (numberOfJobs != RCARF.SINGLE_THREAD && numberOfJobs != 1 && this.executor == null) {
-            this.executor = Executors.newFixedThreadPool(numberOfJobs, r -> {
-                Thread t = Executors.defaultThreadFactory().newThread(r);
-                t.setDaemon(true);
-                return t;
-            });
+        if (numberOfJobs <= 1) {
+            if (this.executor != null) {
+                this.executor.shutdownNow();
+                this.executor = null;
+                this.activeExecutorJobs = 0;
+            }
+            return;
         }
+        if (this.executor == null || this.activeExecutorJobs != numberOfJobs) {
+            if (this.executor != null) {
+                this.executor.shutdownNow();
+            }
+            ThreadPoolExecutor pool = new ThreadPoolExecutor(
+                    numberOfJobs,
+                    numberOfJobs,
+                    5L,
+                    TimeUnit.SECONDS,
+                    new LinkedBlockingQueue<Runnable>(),
+                    r -> {
+                        Thread t = Executors.defaultThreadFactory().newThread(r);
+                        t.setDaemon(true);
+                        return t;
+                    });
+            pool.allowCoreThreadTimeOut(true);
+            this.executor = pool;
+            this.activeExecutorJobs = numberOfJobs;
+        }
+    }
+
+    private synchronized ChangeDetector copyPreparedDetector(ClassOption option) {
+        return ((ChangeDetector) getPreparedClassOption(option)).copy();
     }
 
     @Override
@@ -566,12 +595,12 @@ public class RCARF extends AbstractClassifier implements MultiClassClassifier {
 
             if (this.useDriftDetector) {
                 this.driftOption = driftOption;
-                this.driftDetectionMethod = ((ChangeDetector) getPreparedClassOption(this.driftOption)).copy();
+                this.driftDetectionMethod = copyPreparedDetector(this.driftOption);
             }
 
             if (this.useBkgLearner) {
                 this.warningOption = warningOption;
-                this.warningDetectionMethod = ((ChangeDetector) getPreparedClassOption(this.warningOption)).copy();
+                this.warningDetectionMethod = copyPreparedDetector(this.warningOption);
             }
 
             if (this.useRecurringLearner) {
@@ -628,7 +657,7 @@ public class RCARF extends AbstractClassifier implements MultiClassClassifier {
                 this.classifier.resetLearning();
                 this.createdOn = instancesSeen;
                 this.timesUsed = 0;
-                this.driftDetectionMethod = ((ChangeDetector) getPreparedClassOption(this.driftOption)).copy();
+                this.driftDetectionMethod = copyPreparedDetector(this.driftOption);
             }
             this.evaluator.reset();
         }
@@ -734,14 +763,16 @@ public class RCARF extends AbstractClassifier implements MultiClassClassifier {
                             }
                         }
                     }
+                    if (eventsLogFile != null && this.logLevel >= 1) {
+                        logEvent(getWarningEvent());
+                    }
                 }
-            }
-            if (eventsLogFile != null && this.logLevel >= 1) {
+            } else if (eventsLogFile != null && this.logLevel >= 1) {
                 logEvent(getWarningEvent());
             }
 
             createBkgModel();
-            this.warningDetectionMethod = ((ChangeDetector) getPreparedClassOption(this.warningOption)).copy();
+            this.warningDetectionMethod = copyPreparedDetector(this.warningOption);
         }
 
         public void createBkgModel() {
