@@ -137,13 +137,13 @@ public class EPCH extends AbstractClassifier implements MultiClassClassifier {
 			"0 does not take into account the performance active base classifier explicitely, at the time of the drift; "  + 
 			"1 takes into consideration active classifiers", 2, 0, 2);
 
-	public IntOption warningWindowSizeThresholdOption = new IntOption("WarningWindowSizeThreshold", 'ñ',
+	public IntOption warningWindowSizeThresholdOption = new IntOption("WarningWindowSizeThreshold", 'i',
 			"Threshold for warning window size that defines a false a alarm.", 300, 1, Integer.MAX_VALUE);
 
-	public FloatOption distThresholdOption = new FloatOption("distThresholdOption", 'ç',
+	public FloatOption distThresholdOption = new FloatOption("distThresholdOption", 't',
 			"Max distance allowed between topologies to be considered part of the same group.", 100000, 0, Float.MAX_VALUE);
 	
-	public FlagOption resetTopologyInMerginOption = new FlagOption("resetTopologyInMergin", '€', 
+	public FlagOption resetTopologyInMerginOption = new FlagOption("resetTopologyInMergin", 'R', 
 			"Should the topology be trained from scratch after a drift signal is raised?");
 	
 	// Options for the topology: TODO (these should come from a meta class)
@@ -435,7 +435,7 @@ public class EPCH extends AbstractClassifier implements MultiClassClassifier {
 	 * 
 	 * Some of the following lines of the algorithm EPCH are implemented here: 
 	 * - Lines 7-9: False Alarms handling at buffer W level (Case 2)
-	 * - Line 10: if (size(W) 𝝐 (𝟏, 𝝁)) ->In warning window
+	 * - Line 10: if (size(W) in (1, mu)) ->In warning window
 	 * - Line 11: Train the background classifier
 	 * - Line 12: Add instance to the buffer of instances during warning 
 	 * - Line 13-15: Update centroids / prototypes.
@@ -756,7 +756,7 @@ public class EPCH extends AbstractClassifier implements MultiClassClassifier {
 				top.trainOnInstanceImpl(w2.get(instPos));	
 			}
 		// } 
-		return top; // if topology (Pc) is global, then we don´t need to return this here
+		return top; // if topology (Pc) is global, then we don't need to return this here
 	}
 		
 	/* Compute distances between Instances as seen in GNG for arrays (GUnit objects). **/	
@@ -1080,7 +1080,7 @@ public class EPCH extends AbstractClassifier implements MultiClassClassifier {
 			this.evaluator.reset();
 		}
 
-		public void trainOnInstance(Instance instance, long instancesSeen) { // Line 5: (x,y) ← next(S)
+		public void trainOnInstance(Instance instance, long instancesSeen) { // Line 5: (x,y) <- next(S)
 			this.classifier.trainOnInstance(instance); // Line 6: ClassifierTrain(c, x, y) -> Train c on the current
 														// instance (x, y).
 		}
@@ -1311,7 +1311,7 @@ public class EPCH extends AbstractClassifier implements MultiClassClassifier {
 				for (int j = 0; j < prototype.w.length; j++)
 					inst.setValue(j, prototype.w[j]);
 				// TODO: inst.setClassValue(labels.get(i)); (This should not be necessary as in first instance we would also feed the class as part of the topologies,
-				// and we don´t need to train the ensemble with those prototypes as we do in iGNGSVM ).
+				// and we don't need to train the ensemble with those prototypes as we do in iGNGSVM ).
 				tmp.add(inst); 
 			}
 			return tmp;

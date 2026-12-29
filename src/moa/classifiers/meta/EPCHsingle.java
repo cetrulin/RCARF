@@ -408,7 +408,7 @@ public class EPCHsingle extends AbstractClassifier implements MultiClassClassifi
 	 *
 	 * Some of the following lines of the algorithm EPCH are implemented here:
 	 * - Lines 7-10: Disable warnings after a certain period of time. False warnings handling at buffer W level
-	 * - Line 11: if (size(W) 𝝐 (𝟏, 𝝁)) ->In warning window
+	 * - Line 11: if (size(W) in (1, mu)) ->In warning window
 	 * - Line 12: Train the background classifier
 	 * - Line 13: Add instance to the buffer of instances during warning
 	 *
@@ -562,13 +562,13 @@ public class EPCHsingle extends AbstractClassifier implements MultiClassClassifi
 				this.active.reset(); // reset base classifier and transition to bkg or recurring learner (step 3)
 				// Reset warning related params (but not the learners as these are used at the next step)
 				if (this.newTopology != null) this.topology = updateTopology(this.newTopology.clone(), this.W); // line 31
-				/* System.out.println("**ññññññññ***");
+				/* System.out.println("*************");
 				System.out.println(this.topology.getNumberOfPrototypesCreated());
 				if (this.newTopology != null)
 					System.out.println(this.newTopology.getNumberOfPrototypesCreated());
 				else
 					System.out.println("null");
-				System.out.println("**ññññññññ***");*/
+				System.out.println("*************");*/
 				resetWarningWindow(false); // step 4 and line 32. false as argument as the bkg related params are reseted in the prior line.
 			}
 		} else {
@@ -712,7 +712,7 @@ public class EPCHsingle extends AbstractClassifier implements MultiClassClassifi
 			// System.out.println("prototypes created in topology:" + top.getNumberOfPrototypesCreated());
 		}
 		// }
-		return top; // if topology (Pc) is global, then we don´t need to return this here
+		return top; // if topology (Pc) is global, then we don't need to return this here
 	}
 		
 	/* Compute distances between Instances as seen in GNG for arrays (GUnit objects). **/
@@ -1047,7 +1047,7 @@ public class EPCHsingle extends AbstractClassifier implements MultiClassClassifi
 			this.evaluator.reset();
 		}
 
-		public void trainOnInstance(Instance instance, long instancesSeen) { // Line 5: (x,y) ← next(S)
+		public void trainOnInstance(Instance instance, long instancesSeen) { // Line 5: (x,y) <- next(S)
 			this.classifier.trainOnInstance(instance); // Line 6: ClassifierTrain(c, x, y) -> Train c on the current
 														// instance (x, y).
 		}

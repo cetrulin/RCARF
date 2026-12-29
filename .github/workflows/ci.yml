@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+
+jobs:
+  test-java:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        moa_version: ["2017.06", "2024.07.0"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+
+      - name: Fetch MOA ${{ matrix.moa_version }} dependencies
+        run: |
+          cat > /tmp/pom.xml <<EOF
+          <project xmlns="http://maven.apache.org/POM/4.0.0"
+                   xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                   xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+            <modelVersion>4.0.0</modelVersion>
+            <groupId>local</groupId>
+            <artifactId>rcarf-deps</artifactId>
+            <version>1.0</version>
+            <dependencies>
+              <dependency>
+                <groupId>nz.ac.waikato.cms.moa</groupId>
+                <artifactId>moa</artifactId>
+                <version>${{ matrix.moa_version }}</version>
+              </dependency>
+            </dependencies>
+          </project>
+          EOF
+          mvn -B -f /tmp/pom.xml dependency:copy-dependencies -DoutputDirectory=/tmp/moa-libs
+
+      - name: Compile with strict lint and Javadoc checks
+        run: |
+          mkdir -p build build-docs
+          javac -encoding UTF-8 -Xlint:all,-serial,-try,-path -Werror -cp "/tmp/moa-libs/*" -d build \
+            src/moa/evaluation/DynamicWindowClassificationPerformanceEvaluator.java \
+            src/moa/classifiers/core/driftdetection/EvolvingADWINChangeDetector.java \
+            src/moa/classifiers/meta/RCARF.java \
+            src/moa/classifiers/meta/EvolvingRCARF.java \
+            src/moa/classifiers/meta/RecurringConceptsAdaptiveRandomForest.java
+          javadoc -encoding UTF-8 -Xdoclint:all,-missing -quiet -cp "/tmp/moa-libs/*" -d build-docs \
+            src/moa/evaluation/DynamicWindowClassificationPerformanceEvaluator.java \
+            src/moa/classifiers/core/driftdetection/EvolvingADWINChangeDetector.java \
+            src/moa/classifiers/meta/RCARF.java \
+            src/moa/classifiers/meta/EvolvingRCARF.java \
+            src/moa/classifiers/meta/RecurringConceptsAdaptiveRandomForest.java
+
+      - name: Run regression suite
+        run: |
+          javac -encoding UTF-8 -cp "build:/tmp/moa-libs/*" -d build tests/RCARFTest.java
+          java -ea -Xmx2g -cp "build:/tmp/moa-libs/*" RCARFTest

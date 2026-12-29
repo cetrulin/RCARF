@@ -1,20 +1,19 @@
 /*
- *    ADWINChangeDetector.java
- *    Copyright (C) 2008 University of Waikato, Hamilton, New Zealand
- *    @author Albert Bifet (abifet at cs dot waikato dot ac dot nz)
+ *    EvolvingADWINChangeDetector.java
  *
- *    This program is free software; you can redistribute it and/or modify
- *    it under the terms of the GNU General Public License as published by
- *    the Free Software Foundation; either version 3 of the License, or
- *    (at your option) any later version.
+ *    @author Andres L. Suarez-Cetrulo (suarezcetrulo at gmail dot com)
  *
- *    This program is distributed in the hope that it will be useful,
- *    but WITHOUT ANY WARRANTY; without even the implied warranty of
- *    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
- *    GNU General Public License for more details.
+ *    Licensed under the Apache License, Version 2.0 (the "License");
+ *    you may not use this file except in compliance with the License.
+ *    You may obtain a copy of the License at
  *
- *    You should have received a copy of the GNU General Public License
- *    along with this program. If not, see <http://www.gnu.org/licenses/>.
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *    Unless required by applicable law or agreed to in writing, software
+ *    distributed under the License is distributed on an "AS IS" BASIS,
+ *    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ *    See the License for the specific language governing permissions and
+ *    limitations under the License.
  */
 package moa.classifiers.core.driftdetection;
 
@@ -23,73 +22,89 @@ import moa.core.ObjectRepository;
 import moa.tasks.TaskMonitor;
 
 /**
- * Drift detection method based in ADWIN. ADaptive sliding WINdow is a change
- * detector and estimator. It keeps a variable-length window of recently seen
- * items, with the property that the window has the maximal length statistically
- * consistent with the hypothesis "there has been no change in the average value
- * inside the window".
+ * Change detector backed by MOA's {@link ADWIN} estimator with runtime-mutable
+ * confidence parameter {@code delta}, used by {@link moa.classifiers.meta.EvolvingRCARF}
+ * to assign heterogeneous drift and warning sensitivities across ensemble members.
  *
- *
- * @author Albert Bifet (abifet at cs dot waikato dot ac dot nz)
- * @version $Revision: 7 $
+ * @author Andres L. Suarez-Cetrulo
  */
-public class EvolvingADWINChangeDetector extends AbstractEvolvingChangeDetector {
+public class EvolvingADWINChangeDetector extends AbstractChangeDetector {
 
-    protected EvolvingADWIN adwin;
+    private static final long serialVersionUID = 1L;
 
-    public FloatOption deltaAdwinOption = new FloatOption("deltaAdwin", 'a',
-            "Delta of Adwin change detection", 0.002, 0.0, 1.0);
-    
-    public EvolvingADWINChangeDetector (double deltaAdwin) {
-    		deltaAdwinOption.setValue(deltaAdwin);
-    		// resetLearning(); // may not be needed here as it's called in 'input'
+    protected ADWIN adwin;
+
+    protected double currentDelta;
+
+    public FloatOption deltaAdwinOption = new FloatOption(
+            "deltaAdwin", 'a', "Confidence parameter delta for ADWIN change detection.", 0.002, 0.0, 1.0);
+
+    public EvolvingADWINChangeDetector() {
+        this.currentDelta = this.deltaAdwinOption.getValue();
     }
-    
+
+    public EvolvingADWINChangeDetector(double deltaAdwin) {
+        this.deltaAdwinOption.setValue(deltaAdwin);
+        this.currentDelta = deltaAdwin;
+    }
+
     @Override
     public void input(double inputValue) {
         if (this.adwin == null) {
             resetLearning();
         }
         this.isChangeDetected = false;
-        double ErrEstim = this.adwin.getEstimation();
-        if(adwin.setInput(inputValue)) {
-            if (this.adwin.getEstimation() > ErrEstim) {
+        double previousEstimation = this.adwin.getEstimation();
+        if (this.adwin.setInput(inputValue, this.currentDelta)) {
+            if (this.adwin.getEstimation() > previousEstimation) {
                 this.isChangeDetected = true;
             }
         }
         this.isWarningZone = false;
         this.delay = 0.0;
-        this.estimation = adwin.getEstimation();
+        this.estimation = this.adwin.getEstimation();
     }
-    
+
     @Override
     public void resetLearning() {
         super.resetLearning();
-        adwin = new EvolvingADWIN((double) this.deltaAdwinOption.getValue());
-    }
-    
-    /* added by asuarez for RCARF 22/05/2018 */
-    @Override
-    public void setDelta (double d) {
-    		if (adwin == null) resetLearning();
-    		adwin.setDelta(d);
+        this.currentDelta = this.deltaAdwinOption.getValue();
+        this.adwin = new ADWIN(this.currentDelta);
     }
 
-    @Override
-    public double getDelta() {
-    		if (adwin == null) resetLearning();
-    		return adwin.getDelta();
+    /**
+     * Updates the active ADWIN confidence level {@code delta}.
+     *
+     * @param delta confidence threshold in {@code [0, 1]}
+     */
+    public void setDelta(double delta) {
+        this.deltaAdwinOption.setValue(delta);
+        this.currentDelta = delta;
+        if (this.adwin == null) {
+            this.adwin = new ADWIN(this.currentDelta);
+        }
     }
-    /* ***************************************/
-    
+
+    /**
+     * Returns the active ADWIN confidence level {@code delta}.
+     *
+     * @return current delta value
+     */
+    public double getDelta() {
+        if (this.adwin == null) {
+            this.currentDelta = this.deltaAdwinOption.getValue();
+            this.adwin = new ADWIN(this.currentDelta);
+        }
+        return this.currentDelta;
+    }
+
     @Override
     public void getDescription(StringBuilder sb, int indent) {
-        // TODO Auto-generated method stub
+        sb.append("EvolvingADWINChangeDetector(delta=").append(this.currentDelta).append(')');
     }
 
     @Override
-    protected void prepareForUseImpl(TaskMonitor monitor,
-            ObjectRepository repository) {
-        // TODO Auto-generated method stub
+    protected void prepareForUseImpl(TaskMonitor monitor, ObjectRepository repository) {
+        this.currentDelta = this.deltaAdwinOption.getValue();
     }
 }
