@@ -1,7 +1,8 @@
 /*
- *    AdaptiveRandomForest.java
- * 
+ *    RecurringConceptsAdaptiveRandomForest.java
+ *
  *    @author Heitor Murilo Gomes (heitor_murilo_gomes at yahoo dot com dot br)
+ *    @author Andres L. Suarez-Cetrulo (suarezcetrulo at gmail dot com)
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -14,28 +15,21 @@
  *    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  *    See the License for the specific language governing permissions and
  *    limitations under the License.
- *
  */
 package moa.classifiers.meta;
 
-import com.yahoo.labs.samoa.instances.Instance;
-
-import moa.classifiers.AbstractClassifier;
-import moa.classifiers.MultiClassClassifier;
-import moa.core.DoubleVector;
-import moa.core.InstanceExample;
-import moa.core.Measurement;
-import moa.core.MiscUtils;
-import moa.options.ClassOption;
-
-import com.github.javacliparser.FloatOption;
 import com.github.javacliparser.FlagOption;
+import com.github.javacliparser.FloatOption;
 import com.github.javacliparser.IntOption;
 import com.github.javacliparser.MultiChoiceOption;
 import com.github.javacliparser.StringOption;
-
-import java.io.FileNotFoundException;
+import com.yahoo.labs.samoa.instances.Instance;
+import java.io.IOException;
 import java.io.PrintWriter;
+import java.io.Serializable;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -45,234 +39,318 @@ import java.util.Map.Entry;
 import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicInteger;
-
-import moa.classifiers.trees.ARFHoeffdingTree;
-import moa.evaluation.BasicClassificationPerformanceEvaluator;
-import moa.evaluation.DynamicWindowClassificationPerformanceEvaluator;
-
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import moa.classifiers.AbstractClassifier;
+import moa.classifiers.MultiClassClassifier;
 import moa.classifiers.core.driftdetection.ChangeDetector;
-
+import moa.classifiers.trees.ARFHoeffdingTree;
+import moa.core.DoubleVector;
+import moa.core.InstanceExample;
+import moa.core.Measurement;
+import moa.core.MiscUtils;
+import moa.evaluation.BasicClassificationPerformanceEvaluator;
+import moa.evaluation.DynamicWindowClassificationPerformanceEvaluator;
+import moa.options.ClassOption;
 
 /**
- * Adaptive Random Forest
+ * Early {@link ARFHoeffdingTree}-specific variant of Recurring Concepts
+ * Adaptive Random Forest ({@link RCARF}).
  *
- * <p>Adaptive Random Forest (ARF). The 3 most important aspects of this 
- * ensemble classifier are: (1) inducing diversity through resampling;
- * (2) inducing diversity through randomly selecting subsets of features for 
- * node splits (See moa.classifiers.trees.ARFHoeffdingTree.java); (3) drift 
- * detectors per base tree, which cause selective resets in response to drifts. 
- * It also allows training background trees, which start training if a warning
- * is detected and replace the active tree if the warning escalates to a drift. </p>
- *
- * <p>See details in:<br> Heitor Murilo Gomes, Albert Bifet, Jesse Read, 
- * Jean Paul Barddal, Fabricio Enembreck, Bernhard Pfharinger, Geoff Holmes, 
- * Talel Abdessalem. Adaptive random forests for evolving data stream classification. 
- * In Machine Learning, DOI: 10.1007/s10994-017-5642-8, Springer, 2017.</p>
- *
- * <p>Parameters:</p> <ul>
- * <li>-l : Classiï¬�er to train. Must be set to ARFHoeffdingTree</li>
- * <li>-s : The number of trees in the ensemble</li>
- * <li>-o : How the number of features is interpreted (4 options): 
- * "Specified m (integer value)", "sqrt(M)+1", "M-(sqrt(M)+1)"</li>
- * <li>-m : Number of features allowed considered for each split. Negative 
- * values corresponds to M - m</li>
- * <li>-a : The lambda value for bagging (lambda=6 corresponds to levBag)</li>
- * <li>-j : Number of threads to be used for training</li>
- * <li>-x : Change detector for drifts and its parameters</li>
- * <li>-p : Change detector for warnings (start training bkg learner)</li>
- * <li>-w : Should use weighted voting?</li>
- * <li>-u : Should use drift detection? If disabled then bkg learner is also disabled</li>
- * <li>-q : Should use bkg learner? If disabled then reset tree immediately</li>
- * </ul>
+ * <p>Extends Adaptive Random Forest (Gomes et al., Machine Learning, 2017) with
+ * a shared per-ensemble Concept History of pre-warning trees evaluated over
+ * dynamically resized comparison windows during drift warnings, and optional
+ * LUFO capacity bounding.</p>
  *
  * @author Heitor Murilo Gomes (heitor_murilo_gomes at yahoo dot com dot br)
+ * @author Andres L. Suarez-Cetrulo (suarezcetrulo at gmail dot com)
  * @version $Revision: 1 $
  */
 public class RecurringConceptsAdaptiveRandomForest extends AbstractClassifier implements MultiClassClassifier {
+
+    private static final long serialVersionUID = 1L;
 
     @Override
     public String getPurposeString() {
         return "Recurring Concepts Adaptive Random Forest algorithm for evolving data streams from Suarez-Cetrulo et al.";
     }
-    
-    private static final long serialVersionUID = 1L;
 
-    public ClassOption treeLearnerOption = new ClassOption("treeLearner", 'l',
-            "Random Forest Tree.", ARFHoeffdingTree.class,
+    public ClassOption treeLearnerOption = new ClassOption(
+            "treeLearner",
+            'l',
+            "Random Forest Tree.",
+            ARFHoeffdingTree.class,
             "ARFHoeffdingTree -e 2000000 -g 50 -c 0.01");
 
-    public IntOption ensembleSizeOption = new IntOption("ensembleSize", 's',
-        "The number of trees.", 10, 1, Integer.MAX_VALUE);
-    
-    public MultiChoiceOption mFeaturesModeOption = new MultiChoiceOption("mFeaturesMode", 'o', 
-        "Defines how m, defined by mFeaturesPerTreeSize, is interpreted. M represents the total number of features.",
-        new String[]{"Specified m (integer value)", "sqrt(M)+1", "M-(sqrt(M)+1)",
-            "Percentage (M * (m / 100))"},
-        new String[]{"SpecifiedM", "SqrtM1", "MSqrtM1", "Percentage"}, 1);
-    
-    public IntOption mFeaturesPerTreeSizeOption = new IntOption("mFeaturesPerTreeSize", 'm',
-        "Number of features allowed considered for each split. Negative values corresponds to M - m", 2, Integer.MIN_VALUE, Integer.MAX_VALUE);
-    
-    public FloatOption lambdaOption = new FloatOption("lambda", 'a',
-        "The lambda parameter for bagging.", 6.0, 1.0, Float.MAX_VALUE);
+    public IntOption ensembleSizeOption = new IntOption(
+            "ensembleSize", 's', "The number of trees.", 10, 1, Integer.MAX_VALUE);
 
-    public IntOption numberOfJobsOption = new IntOption("numberOfJobs", 'j',
-        "Total number of concurrent jobs used for processing (-1 = as much as possible, 0 = do not use multithreading)", 1, -1, Integer.MAX_VALUE);
-    
-    public ClassOption driftDetectionMethodOption = new ClassOption("driftDetectionMethod", 'x',
-        "Change detector for drifts and its parameters", ChangeDetector.class, "ADWINChangeDetector -a 1.0E-5");
+    public MultiChoiceOption mFeaturesModeOption = new MultiChoiceOption(
+            "mFeaturesMode",
+            'o',
+            "Defines how m, defined by mFeaturesPerTreeSize, is interpreted. M represents the total number of features.",
+            new String[] {
+                "Specified m (integer value)",
+                "sqrt(M)+1",
+                "M-(sqrt(M)+1)",
+                "Percentage (M * (m / 100))"
+            },
+            new String[] {"SpecifiedM", "SqrtM1", "MSqrtM1", "Percentage"},
+            1);
 
-    public ClassOption warningDetectionMethodOption = new ClassOption("warningDetectionMethod", 'p',
-        "Change detector for warnings (start training bkg learner)", ChangeDetector.class, "ADWINChangeDetector -a 1.0E-4");
-    
-    public FlagOption disableWeightedVote = new FlagOption("disableWeightedVote", 'w', 
-            "Should use weighted voting?");
-    
-    public FlagOption disableDriftDetectionOption = new FlagOption("disableDriftDetection", 'u',
-        "Should use drift detection? If disabled then bkg learner is also disabled");
+    public IntOption mFeaturesPerTreeSizeOption = new IntOption(
+            "mFeaturesPerTreeSize",
+            'm',
+            "Number of features allowed considered for each split. Negative values corresponds to M - m.",
+            2,
+            Integer.MIN_VALUE,
+            Integer.MAX_VALUE);
 
-    public FlagOption disableBackgroundLearnerOption = new FlagOption("disableBackgroundLearner", 'q', 
-        "Should use bkg learner? If disabled then reset tree immediately.");
-    
-	// ////////////////////////////////////////////////
-	// ADDED IN RCARF by @suarezcetrulo
-	// ////////////////////////////////////////////////
-    public FlagOption disableRecurringDriftDetectionOption = new FlagOption("disableRecurringDriftDetection", 'r', 
-            "Should save old learners to compare against in the future? If disabled then recurring concepts are not handled explicitely.");
-    
-    public FlagOption rememberConceptWindowOption = new FlagOption("rememberConceptWindow", 'i', 
-            "Should remember last window size when retrieving a concept? If disabled then retrieved concepts will have a default window size.");
-    
-    public IntOption defaultWindowOption = new IntOption("defaultWindow", 'd', 
-            "Number of rows by default in Dynamic Sliding Windows.", 10, 1, Integer.MAX_VALUE);
-    
-    public IntOption windowIncrementsOption = new IntOption("windowIncrements", 'c', 
-            "Size of the increments or decrements in Dynamic Sliding Windows.", 1, 1, Integer.MAX_VALUE);
-    
-    public IntOption minWindowSizeOption = new IntOption("minWindowSize", 'z', 
-            "Minimum window size in Dynamic Sliding Windows.", 5, 1, Integer.MAX_VALUE);
-    
-    public IntOption windowResizePolicyOption = new IntOption("windowResizePolicy",'y', 
-    		"Policy to update the size of the window. Ordered by complexity, being 0 the simplest one and 3 the one with most complexity.", 0, 0, 2);
-    
-    public FloatOption thresholdOption = new FloatOption("thresholdOption", 't', 
-            "Decision threshold for recurring concepts (-1 = threshold option disabled).", 0.65, -1, Float.MAX_VALUE);
-    
-    public FlagOption resizeAllWindowsOption = new FlagOption("resizeAllWindows", 'b', 
-    		"Should the comparison windows for old learners be also dynamic? ");
-    		//+ "(0 = only the active model has a dynamic window, 1 = active and background models have dynamic windows, 2 = all models, "
-    		//+ "including historic concepts). Window size changes in historic concepts during evaluation will only be saved "
-    		//+ "if the historic model is selected as new active model and the threshold option is not disabled.", 1, 0, 2);
-    
-    public StringOption eventsLogFileOption = new StringOption("eventsLogFile",'e',"File path to export events as warnings and drifts", "./RCARF_events_log.txt");
-    
-    public FlagOption disableEventsLogFileOption = new FlagOption("disableEventsLogFile", 'g', 
-            "Should export event logs to analyze them in the future? If disabled then events are not logged.");
+    public FloatOption lambdaOption = new FloatOption(
+            "lambda", 'a', "The lambda parameter for bagging.", 6.0, 1.0, Float.MAX_VALUE);
 
-    public IntOption maxConceptHistorySizeOption = new IntOption("maxConceptHistorySize", 'n',
-            "Maximum concepts stored in Concept History with LUFO eviction (0 = unlimited).", 0, 0, Integer.MAX_VALUE);
-    
-	// ////////////////////////////////////////////////
-	// ////////////////////////////////////////////////
+    public IntOption numberOfJobsOption = new IntOption(
+            "numberOfJobs",
+            'j',
+            "Total number of concurrent jobs (-1 = available processors, 0 or 1 = single-threaded for bit-exact reproducibility).",
+            1,
+            -1,
+            Integer.MAX_VALUE);
+
+    public ClassOption driftDetectionMethodOption = new ClassOption(
+            "driftDetectionMethod",
+            'x',
+            "Change detector for drifts and its parameters.",
+            ChangeDetector.class,
+            "ADWINChangeDetector -a 1.0E-5");
+
+    public ClassOption warningDetectionMethodOption = new ClassOption(
+            "warningDetectionMethod",
+            'p',
+            "Change detector for warnings (start training bkg learner).",
+            ChangeDetector.class,
+            "ADWINChangeDetector -a 1.0E-4");
+
+    public FlagOption disableWeightedVote = new FlagOption(
+            "disableWeightedVote", 'w', "Disable accuracy-weighted ensemble voting.");
+
+    public FlagOption disableDriftDetectionOption = new FlagOption(
+            "disableDriftDetection",
+            'u',
+            "Disable drift detection (also disables background learners).");
+
+    public FlagOption disableBackgroundLearnerOption = new FlagOption(
+            "disableBackgroundLearner",
+            'q',
+            "Disable background learners and reset active trees immediately on drift.");
+
+    /**
+     * Disables Concept History storage and retrieval. Shadows {@code AbstractClassifier.randomSeedOption}
+     * ({@code -r}) on the MOA CLI; set the classifier seed programmatically via {@code setRandomSeed(int)}.
+     */
+    public FlagOption disableRecurringDriftDetectionOption = new FlagOption(
+            "disableRecurringDriftDetection",
+            'r',
+            "Disable storing and retrieving historic learners from Concept History.");
+
+    public FlagOption rememberConceptWindowOption = new FlagOption(
+            "rememberConceptWindow",
+            'i',
+            "Inherit the active comparison window size when retrieving a recurring concept.");
+
+    public IntOption defaultWindowOption = new IntOption(
+            "defaultWindow", 'd', "Default size of dynamic comparison windows.", 10, 1, Integer.MAX_VALUE);
+
+    public IntOption windowIncrementsOption = new IntOption(
+            "windowIncrements",
+            'c',
+            "Step size for growing or shrinking dynamic comparison windows.",
+            1,
+            1,
+            Integer.MAX_VALUE);
+
+    public IntOption minWindowSizeOption = new IntOption(
+            "minWindowSize", 'z', "Minimum size of dynamic comparison windows.", 5, 1, Integer.MAX_VALUE);
+
+    public IntOption windowResizePolicyOption = new IntOption(
+            "windowResizePolicy",
+            'y',
+            "Policy used to resize dynamic comparison windows (0, 1, or 2).",
+            0,
+            0,
+            2);
+
+    public FloatOption thresholdOption = new FloatOption(
+            "thresholdOption",
+            't',
+            "Decision threshold for dynamic window shrinking (-1 disables threshold shrinking).",
+            0.65,
+            -1.0,
+            Float.MAX_VALUE);
+
+    public FlagOption resizeAllWindowsOption = new FlagOption(
+            "resizeAllWindows",
+            'b',
+            "Allow dynamic resizing on comparison windows of historic Concept History learners.");
+
+    public StringOption eventsLogFileOption = new StringOption(
+            "eventsLogFile",
+            'e',
+            "Destination file path for warning and drift event logs (empty disables file output).",
+            "");
+
+    public FlagOption disableEventsLogFileOption = new FlagOption(
+            "disableEventsLogFile", 'g', "Disable exporting warning and drift event logs.");
+
+    public IntOption maxConceptHistorySizeOption = new IntOption(
+            "maxConceptHistorySize",
+            'n',
+            "Maximum concepts stored in Concept History with LUFO eviction (0 = unlimited; set > 0 on long streams to bound warning cost).",
+            0,
+            0,
+            Integer.MAX_VALUE);
+
     protected static final int FEATURES_M = 0;
     protected static final int FEATURES_SQRT = 1;
     protected static final int FEATURES_SQRT_INV = 2;
     protected static final int FEATURES_PERCENT = 3;
-    
+
     protected static final int SINGLE_THREAD = 0;
-	
+
     protected RCARFBaseLearner[] ensemble;
     protected long instancesSeen;
     protected int subspaceSize;
     protected BasicClassificationPerformanceEvaluator evaluator;
 
-    private ExecutorService executor;
+    private transient ExecutorService executor;
+    private transient int activeExecutorJobs;
     protected ConceptHistory conceptHistory;
-    
-    PrintWriter eventsLogFile;
-    
+    protected transient PrintWriter eventsLogFile;
+
     @Override
     public void resetLearningImpl() {
-        // Reset attributes
+        closeResources();
         this.ensemble = null;
         this.subspaceSize = 0;
         this.instancesSeen = 0;
         this.evaluator = new BasicClassificationPerformanceEvaluator();
         this.conceptHistory = null;
-        
+
+        initExecutorIfNeeded();
+    }
+
+    private void initExecutorIfNeeded() {
+        int numberOfJobs = (this.numberOfJobsOption.getValue() == -1)
+                ? Runtime.getRuntime().availableProcessors()
+                : this.numberOfJobsOption.getValue();
+        if (numberOfJobs <= 1) {
+            if (this.executor != null) {
+                this.executor.shutdownNow();
+                this.executor = null;
+                this.activeExecutorJobs = 0;
+            }
+            return;
+        }
+        if (this.executor == null || this.activeExecutorJobs != numberOfJobs) {
+            if (this.executor != null) {
+                this.executor.shutdownNow();
+            }
+            ThreadPoolExecutor pool = new ThreadPoolExecutor(
+                    numberOfJobs,
+                    numberOfJobs,
+                    5L,
+                    TimeUnit.SECONDS,
+                    new LinkedBlockingQueue<Runnable>(),
+                    r -> {
+                        Thread t = Executors.defaultThreadFactory().newThread(r);
+                        t.setDaemon(true);
+                        return t;
+                    });
+            pool.allowCoreThreadTimeOut(true);
+            this.executor = pool;
+            this.activeExecutorJobs = numberOfJobs;
+        }
+    }
+
+    private synchronized ChangeDetector copyPreparedDetector(ClassOption option) {
+        return ((ChangeDetector) getPreparedClassOption(option)).copy();
+    }
+
+    public void closeResources() {
         if (this.executor != null) {
             this.executor.shutdownNow();
             this.executor = null;
         }
-        // Multi-threading
-        int numberOfJobs;
-        if(this.numberOfJobsOption.getValue() == -1) 
-            numberOfJobs = Runtime.getRuntime().availableProcessors();
-        else 
-            numberOfJobs = this.numberOfJobsOption.getValue();
-        // SINGLE_THREAD and requesting for only 1 thread are equivalent. 
-        // this.executor will be null and not used...
-        if(numberOfJobs != AdaptiveRandomForest.SINGLE_THREAD && numberOfJobs != 1)
-            this.executor = Executors.newFixedThreadPool(numberOfJobs);
+        this.activeExecutorJobs = 0;
+        if (this.eventsLogFile != null) {
+            this.eventsLogFile.flush();
+            this.eventsLogFile.close();
+            this.eventsLogFile = null;
+        }
     }
 
     @Override
     public void trainOnInstanceImpl(Instance instance) {
         ++this.instancesSeen;
-        if(this.ensemble == null) 
+        if (this.ensemble == null) {
             initEnsemble(instance);
-        
-        // 1 If the concept history is ready and it contains old models, testing in each old model internal evaluator (to compare against bkg one)
-        if (!disableRecurringDriftDetectionOption.isSet() && conceptHistory.historyList != null && conceptHistory.modelsOnWarning.containsValue(true) && conceptHistory.historyList.size() > 0) {
-	        	for (Concept oldModel : conceptHistory.historyList.values()) { // TODO: test this
-	            DoubleVector oldModelVote = new DoubleVector(oldModel.ConceptLearner.getVotesForInstance(instance)); // TODO. this
-	            // // System.out.println("Im classifier number #"+oldModel.Concept.classifier.calcByteSize()+" created on: "+oldModel.Concept.createdOn+"  and last error was:  "+oldModel.Concept.lastError);
-        			if (oldModel.ConceptLearner.internalWindowEvaluator != null && 
-        					oldModel.ConceptLearner.internalWindowEvaluator.getAmountOfApplicableModels() > 0) { // When the concept is added the first time, it doesn't have applicable models. They are not inserted until the first warning. 
-        				// So the Concept History only runs over warning windows
-        				oldModel.ConceptLearner.internalWindowEvaluator.addResult(new InstanceExample(instance), oldModelVote.getArrayRef()); // TODO: test this
-        			}
-	        	}
-        } 
-        
+        }
+        initExecutorIfNeeded();
+
+        // 1. Evaluate historical Concept History models only while at least one tree has an open warning window.
+        if (!this.disableRecurringDriftDetectionOption.isSet()
+                && this.conceptHistory != null
+                && this.conceptHistory.historyList != null
+                && this.conceptHistory.modelsOnWarning.containsValue(true)
+                && !this.conceptHistory.historyList.isEmpty()) {
+            for (Concept oldModel : this.conceptHistory.historyList.values()) {
+                DoubleVector oldModelVote = new DoubleVector(oldModel.ConceptLearner.getVotesForInstance(instance));
+                if (oldModel.ConceptLearner.internalWindowEvaluator != null
+                        && oldModel.ConceptLearner.internalWindowEvaluator.getAmountOfApplicableModels() > 0) {
+                    oldModel.ConceptLearner.internalWindowEvaluator.addResult(
+                            new InstanceExample(instance), oldModelVote.getArrayRef());
+                }
+            }
+        }
+
         Collection<TrainingRunnable> trainers = new ArrayList<TrainingRunnable>();
-        for (int i = 0 ; i < this.ensemble.length ; i++) {
+        for (int i = 0; i < this.ensemble.length; i++) {
             DoubleVector vote = new DoubleVector(this.ensemble[i].getVotesForInstance(instance));
             InstanceExample example = new InstanceExample(instance);
-            
-            // 2 Testing in active model
+            // 2. Evaluate the active tree on the incoming instance.
             this.ensemble[i].evaluator.addResult(example, vote.getArrayRef());
 
-            if(!disableRecurringDriftDetectionOption.isSet()) {
-	            // 3 If the warning window is open, testing in background model internal evaluator (for comparison purposes) 
-	            if(this.ensemble[i].bkgLearner != null && this.ensemble[i].bkgLearner.internalWindowEvaluator!=null 
-	            		&& this.ensemble[i].bkgLearner.internalWindowEvaluator.containsIndex(this.ensemble[i].bkgLearner.indexOriginal)) {
-	                 DoubleVector bkgVote = new DoubleVector(this.ensemble[i].bkgLearner.getVotesForInstance(instance)); 
-	            		this.ensemble[i].bkgLearner.internalWindowEvaluator.addResult(example, bkgVote.getArrayRef());
-	            }
+            // 3. While a warning window is open on slot i, evaluate its background tree for drift comparison.
+            if (!this.disableRecurringDriftDetectionOption.isSet()
+                    && this.ensemble[i].bkgLearner != null
+                    && this.ensemble[i].bkgLearner.internalWindowEvaluator != null
+                    && this.ensemble[i].bkgLearner.internalWindowEvaluator.containsIndex(
+                            this.ensemble[i].bkgLearner.indexOriginal)) {
+                DoubleVector bkgVote = new DoubleVector(this.ensemble[i].bkgLearner.getVotesForInstance(instance));
+                this.ensemble[i].bkgLearner.internalWindowEvaluator.addResult(example, bkgVote.getArrayRef());
             }
-                        
+
+            // Online Poisson resampling weight (Oza and Russell, 2001).
             int k = MiscUtils.poisson(this.lambdaOption.getValue(), this.classifierRandom);
             if (k > 0) {
-                if(this.executor != null) {
-                    TrainingRunnable trainer = new TrainingRunnable(this.ensemble[i], 
-                        instance, k, this.instancesSeen);
-                    trainers.add(trainer);
-                }
-                else { // SINGLE_THREAD is in-place... 
+                if (this.executor != null) {
+                    trainers.add(new TrainingRunnable(this.ensemble[i], instance, k, this.instancesSeen));
+                } else {
                     this.ensemble[i].trainOnInstance(instance, k, this.instancesSeen);
                 }
             }
         }
-        
-        if(this.executor != null) {
+
+        if (this.executor != null && !trainers.isEmpty()) {
             try {
                 this.executor.invokeAll(trainers);
             } catch (InterruptedException ex) {
-                throw new RuntimeException("Could not call invokeAll() on training threads.");
+                Thread.currentThread().interrupt();
+                throw new RuntimeException("Interrupted while training RCARF ensemble threads.", ex);
             }
         }
     }
@@ -280,17 +358,18 @@ public class RecurringConceptsAdaptiveRandomForest extends AbstractClassifier im
     @Override
     public double[] getVotesForInstance(Instance instance) {
         Instance testInstance = instance.copy();
-        if(this.ensemble == null) 
+        if (this.ensemble == null) {
             initEnsemble(testInstance);
+        }
         DoubleVector combinedVote = new DoubleVector();
 
-        for(int i = 0 ; i < this.ensemble.length ; ++i) {
+        for (int i = 0; i < this.ensemble.length; ++i) {
             DoubleVector vote = new DoubleVector(this.ensemble[i].getVotesForInstance(testInstance));
             if (vote.sumOfValues() > 0.0) {
                 vote.normalize();
                 double acc = this.ensemble[i].evaluator.getPerformanceMeasurements()[1].getValue();
-                if(! this.disableWeightedVote.isSet() && acc > 0.0) {                        
-                    for(int v = 0 ; v < vote.numValues() ; ++v) {
+                if (!this.disableWeightedVote.isSet() && acc > 0.0) {
+                    for (int v = 0; v < vote.numValues(); ++v) {
                         vote.setValue(v, vote.getValue(v) * acc);
                     }
                 }
@@ -306,532 +385,579 @@ public class RecurringConceptsAdaptiveRandomForest extends AbstractClassifier im
     }
 
     @Override
-    public void getModelDescription(StringBuilder arg0, int arg1) {
+    public void getModelDescription(StringBuilder out, int indent) {
+        int treeCount = this.ensemble != null ? this.ensemble.length : this.ensembleSizeOption.getValue();
+        int historyCount = (this.conceptHistory != null && this.conceptHistory.historyList != null)
+                ? this.conceptHistory.historyList.size()
+                : 0;
+        out.append("RecurringConceptsAdaptiveRandomForest (trees=")
+                .append(treeCount)
+                .append(", conceptHistory=")
+                .append(historyCount)
+                .append(')');
     }
 
     @Override
     protected Measurement[] getModelMeasurementsImpl() {
-    		//eventsLogFile.close();
-        return null;
+        int warnings = 0;
+        int drifts = 0;
+        if (this.ensemble != null) {
+            for (RCARFBaseLearner member : this.ensemble) {
+                if (member != null) {
+                    warnings += member.numberOfWarningsDetected;
+                    drifts += member.numberOfDriftsDetected;
+                }
+            }
+        }
+        int historyCount = (this.conceptHistory != null && this.conceptHistory.historyList != null)
+                ? this.conceptHistory.historyList.size()
+                : 0;
+        return new Measurement[] {
+            new Measurement("ensemble size", this.ensemble != null ? this.ensemble.length : 0),
+            new Measurement("concept history size", historyCount),
+            new Measurement("warnings detected", warnings),
+            new Measurement("drifts detected", drifts)
+        };
     }
 
-    
-    protected void initEnsemble(Instance instance) {
-    	
-        // Init the ensemble.
-        int ensembleSize = this.ensembleSizeOption.getValue();
-        this.ensemble = new RCARFBaseLearner[ensembleSize];
-        
-        // TODO: this should be an option with default = BasicClassificationPerformanceEvaluator
-//      BasicClassificationPerformanceEvaluator classificationEvaluator = (BasicClassificationPerformanceEvaluator) getPreparedClassOption(this.evaluatorOption);
-        BasicClassificationPerformanceEvaluator classificationEvaluator = new BasicClassificationPerformanceEvaluator();
-        
-        this.subspaceSize = this.mFeaturesPerTreeSizeOption.getValue();
-  
-        // Only initialize Concept History if explicit recurring concepts handling is enabled
-        if(!this.disableRecurringDriftDetectionOption.isSet()) {
-			this.conceptHistory = new ConceptHistory(this.maxConceptHistorySizeOption.getValue());
-        }
-        
-        try { // Start events logging and print headers
-        		if (disableEventsLogFileOption.isSet()) {
-        			eventsLogFile = null;
-        		} else {
-        			eventsLogFile = new PrintWriter(this.eventsLogFileOption.getValue());
-    		        eventsLogFile.println("#instance;model;event;last-error;#models;#active_warnings;models_on_warning;applicable_concepts_from_here;recurring_drift_to_history_id");
-        		}
-        	} catch (FileNotFoundException e) {
-			e.printStackTrace();
-		}
-        
-        // The size of m depends on:
-        // 1) mFeaturesPerTreeSizeOption
-        // 2) mFeaturesModeOption
-        int n = instance.numAttributes()-1; // Ignore class label ( -1 )
-        
-        switch(this.mFeaturesModeOption.getChosenIndex()) {
-            case AdaptiveRandomForest.FEATURES_SQRT:
-                this.subspaceSize = (int) Math.round(Math.sqrt(n)) + 1;
-                break;
-            case AdaptiveRandomForest.FEATURES_SQRT_INV:
-                this.subspaceSize = n - (int) Math.round(Math.sqrt(n) + 1);
-                break;
-            case AdaptiveRandomForest.FEATURES_PERCENT:
-                // If subspaceSize is negative, then first find out the actual percent, i.e., 100% - m.
-                double percent = this.subspaceSize < 0 ? (100 + this.subspaceSize)/100.0 : this.subspaceSize / 100.0;
-                this.subspaceSize = (int) Math.round(n * percent);
-                break;
-        }
-        // Notice that if the selected mFeaturesModeOption was 
-        //  AdaptiveRandomForest.FEATURES_M then nothing is performed in the
-        //  previous switch-case, still it is necessary to check (and adjusted) 
-        //  for when a negative value was used. 
-        
-        // m is negative, use size(features) + -m
-        if(this.subspaceSize < 0)
-            this.subspaceSize = n + this.subspaceSize;
-        // Other sanity checks to avoid runtime errors. 
-        //  m <= 0 (m can be negative if this.subspace was negative and 
-        //  abs(m) > n), then use m = 1
-        if(this.subspaceSize <= 0)
-            this.subspaceSize = 1;
-        // m > n, then it should use n
-        if(this.subspaceSize > n)
-            this.subspaceSize = n;
-        
-        ARFHoeffdingTree treeLearner = (ARFHoeffdingTree) getPreparedClassOption(this.treeLearnerOption);
-        treeLearner.resetLearning();
-        
-        for(int i = 0 ; i < ensembleSize ; ++i) {
-            treeLearner.subspaceSizeOption.setValue(this.subspaceSize);
-            this.ensemble[i] = new RCARFBaseLearner(
-                i, 
-                (ARFHoeffdingTree) treeLearner.copy(), 
-                (BasicClassificationPerformanceEvaluator) classificationEvaluator.copy(), 
-                this.instancesSeen, 
-                ! this.disableBackgroundLearnerOption.isSet(),
-                ! this.disableDriftDetectionOption.isSet(), 
-                driftDetectionMethodOption,
-                warningDetectionMethodOption,
-                false,
-                ! this.disableRecurringDriftDetectionOption.isSet(),
-                false, // @suarezcetrulo : first model is not old. An old model (retrieved from the concept history).
-                new Window(this.defaultWindowOption.getValue(), this.windowIncrementsOption.getValue(), this.minWindowSizeOption.getValue(), this.thresholdOption.getValue(), 
-        				this.rememberConceptWindowOption.isSet()? true: false, this.resizeAllWindowsOption.isSet()? true: false, windowResizePolicyOption.getValue()),
-                null, // @suarezcetrulo : Windows start at NULL
-                eventsLogFile
-            		);
+    protected synchronized void logEventLine(String line) {
+        if (this.eventsLogFile != null) {
+            this.eventsLogFile.println(line);
         }
     }
-    
+
+    protected void initEnsemble(Instance instance) {
+        int ensembleSize = this.ensembleSizeOption.getValue();
+        this.ensemble = new RCARFBaseLearner[ensembleSize];
+
+        BasicClassificationPerformanceEvaluator classificationEvaluator =
+                new BasicClassificationPerformanceEvaluator();
+        this.subspaceSize = this.mFeaturesPerTreeSizeOption.getValue();
+
+        // Only instantiate Concept History when explicit recurring-concept handling is enabled.
+        if (!this.disableRecurringDriftDetectionOption.isSet()) {
+            this.conceptHistory = new ConceptHistory(this.maxConceptHistorySizeOption.getValue());
+        }
+
+        String logPath = this.eventsLogFileOption.getValue();
+        if (!this.disableEventsLogFileOption.isSet() && logPath != null && !logPath.trim().isEmpty()) {
+            try {
+                this.eventsLogFile = new PrintWriter(
+                        Files.newBufferedWriter(Paths.get(logPath.trim()), StandardCharsets.UTF_8), true);
+                this.eventsLogFile.println(
+                        "#instance;model;event;last-error;#models;#active_warnings;models_on_warning;"
+                                + "applicable_concepts_from_here;recurring_drift_to_history_id");
+            } catch (IOException e) {
+                System.err.println("Warning: could not open eventsLogFile '" + logPath + "': " + e.getMessage());
+                this.eventsLogFile = null;
+            }
+        } else {
+            this.eventsLogFile = null;
+        }
+
+        // Compute feature subspace size m from mFeaturesModeOption and mFeaturesPerTreeSizeOption (negative % means 100% - |m|).
+        int n = instance.numAttributes() - 1;
+        switch (this.mFeaturesModeOption.getChosenIndex()) {
+            case FEATURES_SQRT:
+                this.subspaceSize = (int) Math.round(Math.sqrt(n)) + 1;
+                break;
+            case FEATURES_SQRT_INV:
+                this.subspaceSize = n - (int) Math.round(Math.sqrt(n) + 1);
+                break;
+            case FEATURES_PERCENT:
+                double percent = this.subspaceSize < 0
+                        ? (100 + this.subspaceSize) / 100.0
+                        : this.subspaceSize / 100.0;
+                this.subspaceSize = (int) Math.round(n * percent);
+                break;
+            default:
+                break;
+        }
+
+        // Resolve negative relative subspace sizes (n - |m|) and clamp m to [1, n].
+        if (this.subspaceSize < 0) {
+            this.subspaceSize = n + this.subspaceSize;
+        }
+        if (this.subspaceSize <= 0) {
+            this.subspaceSize = 1;
+        }
+        if (this.subspaceSize > n) {
+            this.subspaceSize = n;
+        }
+
+        ARFHoeffdingTree treeLearner = (ARFHoeffdingTree) getPreparedClassOption(this.treeLearnerOption);
+        treeLearner.resetLearning();
+
+        for (int i = 0; i < ensembleSize; ++i) {
+            treeLearner.subspaceSizeOption.setValue(this.subspaceSize);
+            this.ensemble[i] = new RCARFBaseLearner(
+                    i,
+                    (ARFHoeffdingTree) treeLearner.copy(),
+                    (BasicClassificationPerformanceEvaluator) classificationEvaluator.copy(),
+                    this.instancesSeen,
+                    !this.disableBackgroundLearnerOption.isSet(),
+                    !this.disableDriftDetectionOption.isSet(),
+                    this.driftDetectionMethodOption,
+                    this.warningDetectionMethodOption,
+                    false,
+                    !this.disableRecurringDriftDetectionOption.isSet(),
+                    false,
+                    new Window(
+                            this.defaultWindowOption.getValue(),
+                            this.windowIncrementsOption.getValue(),
+                            this.minWindowSizeOption.getValue(),
+                            this.thresholdOption.getValue(),
+                            this.rememberConceptWindowOption.isSet(),
+                            this.resizeAllWindowsOption.isSet(),
+                            this.windowResizePolicyOption.getValue()),
+                    null);
+        }
+    }
+
     /**
-     * Inner class that represents a single tree member of the forest. 
-     * It contains some analysis information, such as the numberOfDriftsDetected, 
+     * Single ensemble slot managing an active {@link ARFHoeffdingTree}, its
+     * drift/warning detectors, an optional background tree, and Concept History transitions.
      */
-    protected final class RCARFBaseLearner {
+    protected final class RCARFBaseLearner implements Serializable {
+
+        private static final long serialVersionUID = 1L;
+
         public int indexOriginal;
         public long createdOn;
         public long lastDriftOn;
         public long lastWarningOn;
         public ARFHoeffdingTree classifier;
         public boolean isBackgroundLearner;
-        public boolean isOldLearner; // only for reference
-        
-        // The drift and warning object parameters. 
+        public boolean isOldLearner;
+
         protected ClassOption driftOption;
         protected ClassOption warningOption;
-        
-        // Drift and warning detection
+
         protected ChangeDetector driftDetectionMethod;
         protected ChangeDetector warningDetectionMethod;
-        
+
         public boolean useBkgLearner;
         public boolean useDriftDetector;
-        public boolean useRecurringLearner; // @suarezcetrulo
-        
-        // Bkg learner
+        public boolean useRecurringLearner;
+
         protected RCARFBaseLearner bkgLearner;
-        // Copy of main model at the beginning of the warning window for its copy in the Concept History
-        protected Concept tmpCopyOfModel;  
-        // Statistics
+        protected Concept tmpCopyOfModel;
         public BasicClassificationPerformanceEvaluator evaluator;
         protected int numberOfDriftsDetected;
         protected int numberOfWarningsDetected;
+        protected int timesUsed;
 
-        // Internal statistics
-        public DynamicWindowClassificationPerformanceEvaluator internalWindowEvaluator; // only used in background and old classifiers
+        public DynamicWindowClassificationPerformanceEvaluator internalWindowEvaluator;
         protected double lastError;
         protected Window windowProperties;
-        
-        public PrintWriter eventsLogFile;
 
-        
-        private void init(int indexOriginal, ARFHoeffdingTree instantiatedClassifier, BasicClassificationPerformanceEvaluator evaluatorInstantiated, 
-            long instancesSeen, boolean useBkgLearner, boolean useDriftDetector, ClassOption driftOption, ClassOption warningOption, boolean isBackgroundLearner, 
-            boolean useRecurringLearner, boolean isOldLearner, Window windowProperties, DynamicWindowClassificationPerformanceEvaluator internalEvaluator,
-            PrintWriter eventsLogFile) { // last parameters added by @suarezcetrulo
+        private void init(
+                int indexOriginal,
+                ARFHoeffdingTree instantiatedClassifier,
+                BasicClassificationPerformanceEvaluator evaluatorInstantiated,
+                long instancesSeen,
+                boolean useBkgLearner,
+                boolean useDriftDetector,
+                ClassOption driftOption,
+                ClassOption warningOption,
+                boolean isBackgroundLearner,
+                boolean useRecurringLearner,
+                boolean isOldLearner,
+                Window windowProperties,
+                DynamicWindowClassificationPerformanceEvaluator internalEvaluator) {
             this.indexOriginal = indexOriginal;
             this.createdOn = instancesSeen;
             this.lastDriftOn = 0;
             this.lastWarningOn = 0;
-            this.eventsLogFile = eventsLogFile;
-            
+
             this.classifier = instantiatedClassifier;
             this.evaluator = evaluatorInstantiated;
             this.useBkgLearner = useBkgLearner;
             this.useRecurringLearner = useRecurringLearner;
             this.useDriftDetector = useDriftDetector;
-            
+
             this.numberOfDriftsDetected = 0;
             this.numberOfWarningsDetected = 0;
             this.isBackgroundLearner = isBackgroundLearner;
-                        
-            if(this.useDriftDetector) {
-                this.driftOption = driftOption;
-                this.driftDetectionMethod = ((ChangeDetector) getPreparedClassOption(this.driftOption)).copy();
-            }
+            this.timesUsed = 0;
 
-            // Init Drift Detector for Warning detection. 
-            if(this.useBkgLearner) {
+            if (this.useDriftDetector) {
+                this.driftOption = driftOption;
+                this.driftDetectionMethod = copyPreparedDetector(this.driftOption);
+            }
+            if (this.useBkgLearner) {
                 this.warningOption = warningOption;
-                this.warningDetectionMethod = ((ChangeDetector) getPreparedClassOption(this.warningOption)).copy();
-            }       
-            
+                this.warningDetectionMethod = copyPreparedDetector(this.warningOption);
+            }
             if (useRecurringLearner) {
-                // Window params
-                this.windowProperties=windowProperties;
-                // Recurring drifts
+                this.windowProperties = windowProperties;
                 this.isOldLearner = isOldLearner;
-                // only used in bkg and retrieved old models
                 this.internalWindowEvaluator = internalEvaluator;
             }
         }
 
-        // last inputs parameters added by @suarezcetrulo
-        public RCARFBaseLearner(int indexOriginal, ARFHoeffdingTree instantiatedClassifier, BasicClassificationPerformanceEvaluator evaluatorInstantiated, 
-                    long instancesSeen, boolean useBkgLearner, boolean useDriftDetector, ClassOption driftOption, ClassOption warningOption, 
-                    boolean isBackgroundLearner, boolean useRecurringLearner, boolean isOldLearner, 
-                    Window windowProperties, DynamicWindowClassificationPerformanceEvaluator bkgInternalEvaluator, PrintWriter eventsLogFile) {
-            init(indexOriginal, instantiatedClassifier, evaluatorInstantiated, instancesSeen, useBkgLearner, 
-            		 useDriftDetector, driftOption, warningOption, isBackgroundLearner, useRecurringLearner,  isOldLearner, 
-            		 windowProperties,bkgInternalEvaluator, eventsLogFile);
+        public RCARFBaseLearner(
+                int indexOriginal,
+                ARFHoeffdingTree instantiatedClassifier,
+                BasicClassificationPerformanceEvaluator evaluatorInstantiated,
+                long instancesSeen,
+                boolean useBkgLearner,
+                boolean useDriftDetector,
+                ClassOption driftOption,
+                ClassOption warningOption,
+                boolean isBackgroundLearner,
+                boolean useRecurringLearner,
+                boolean isOldLearner,
+                Window windowProperties,
+                DynamicWindowClassificationPerformanceEvaluator bkgInternalEvaluator) {
+            init(
+                    indexOriginal,
+                    instantiatedClassifier,
+                    evaluatorInstantiated,
+                    instancesSeen,
+                    useBkgLearner,
+                    useDriftDetector,
+                    driftOption,
+                    warningOption,
+                    isBackgroundLearner,
+                    useRecurringLearner,
+                    isOldLearner,
+                    windowProperties,
+                    bkgInternalEvaluator);
         }
 
         public void reset() {
+            // Transition to the winning background or retrieved Concept History tree when available.
+            if (this.useBkgLearner && this.bkgLearner != null) {
+                if (this.useRecurringLearner && conceptHistory != null) {
+                    synchronized (conceptHistory) {
+                        // Close this slot's warning window in CH evaluators and archive the pre-warning snapshot.
+                        conceptHistory.modelsOnWarning.put(this.indexOriginal, false);
+                        if (conceptHistory.historyList != null && !conceptHistory.historyList.isEmpty()) {
+                            for (Concept oldModel : conceptHistory.historyList.values()) {
+                                if (oldModel.ConceptLearner.internalWindowEvaluator != null
+                                        && oldModel.ConceptLearner.internalWindowEvaluator.containsIndex(
+                                                this.indexOriginal)) {
+                                    oldModel.ConceptLearner.internalWindowEvaluator.deleteModel(this.indexOriginal);
+                                }
+                            }
+                        }
+                        if (this.tmpCopyOfModel != null) {
+                            this.tmpCopyOfModel.addHistoryID(conceptHistory.nextID());
+                            conceptHistory.addConcept(this.tmpCopyOfModel);
+                            this.tmpCopyOfModel = null;
+                        }
+                    }
 
-            // System.out.println();
-            // System.out.println("-------------------------------------------------");
-            // System.out.println("RESET (WARNING OFF) IN MODEL #"+this.indexOriginal+". Warning flag status (activeModelPos, Flag): "+conceptHistory.modelsOnWarning);
-            // System.out.println("-------------------------------------------------");
-            // System.out.println();
-		   // Transition to the best bkg or retrieved old learner
-        		if (this.useBkgLearner && this.bkgLearner != null) {
-        		   if(this.useRecurringLearner) { // && conceptHistory.historyList != null && conceptHistory.historyList.size() > 0) {
-           			// 1 Decrease amount of warnings in concept history and from evaluators
-        				conceptHistory.modelsOnWarning.put(this.indexOriginal, false);
-        	            if(conceptHistory.historyList != null && conceptHistory.historyList.size() > 0) {
-        			        	for (Concept oldModel : conceptHistory.historyList.values()) {
-        			        		if (oldModel.ConceptLearner.internalWindowEvaluator != null && 
-        			        				oldModel.ConceptLearner.internalWindowEvaluator.containsIndex(this.indexOriginal) )
-        				        		((DynamicWindowClassificationPerformanceEvaluator) 
-        				        			oldModel.ConceptLearner.internalWindowEvaluator).deleteModel(this.indexOriginal);
-        			        	}
-        	            }
-        			   // 2.1 Move copy of active model made before warning to Concept History. Its history ID will be the last one in the history (= size)
-        			   // Clean the copy afterwards.
-        			   if (this.tmpCopyOfModel != null) {
-        				   this.tmpCopyOfModel.addHistoryID(conceptHistory.nextID());
-        				   conceptHistory.addConcept(this.tmpCopyOfModel);
-        				   this.tmpCopyOfModel = null;
-        			   }
-        			   //// System.out.println("MODEL ADDED TO CONCEPT HISTORY!");
-        			   // Consideration *: This classifier is added to the concept history, but it wont be considered by other classifiers on warning until their next warning.
-        			   // If it becomes necessary in terms of implementation for this concept, to be considered immediately by the other examples in warning,
-        			   // we could have a HashMap in ConceptHistory with a flag saying if a given ensembleIndexPos needs to check the ConceptHistory again and add window sizes and priorError.
-                   
-        			   // 2.2 Update window size in window properties depending on window size inheritance flag (entry parameter/Option)
-       	           this.bkgLearner.windowProperties.setSize(((this.bkgLearner.windowProperties.rememberWindowSize) ? 
-                   		this.bkgLearner.internalWindowEvaluator.getWindowSize(this.bkgLearner.indexOriginal) : this.bkgLearner.windowProperties.windowDefaultSize)); 
-        		   
-       	           // 2.3 Inherit window properties / clear internal evaluator
-                   this.windowProperties = this.bkgLearner.windowProperties; // internalEvaluator shouldnt be inherited
-                   this.internalWindowEvaluator = null; // only a double check, as it should be always null (only used in background + old concept Learners)
-
-        		   }
-	            // 2.3 New active model is the best retrieved old model / clear background learner
+                    // Inherit the dynamically resized window when -i (rememberConceptWindow) is active.
+                    int inheritedSize = this.bkgLearner.windowProperties.windowDefaultSize;
+                    if (this.bkgLearner.windowProperties.rememberWindowSize
+                            && this.bkgLearner.internalWindowEvaluator != null) {
+                        if (this.bkgLearner.internalWindowEvaluator.containsIndex(this.indexOriginal)) {
+                            inheritedSize = this.bkgLearner.internalWindowEvaluator.getWindowSize(this.indexOriginal);
+                        } else if (this.bkgLearner.internalWindowEvaluator.containsIndex(
+                                this.bkgLearner.indexOriginal)) {
+                            inheritedSize = this.bkgLearner.internalWindowEvaluator.getWindowSize(
+                                    this.bkgLearner.indexOriginal);
+                        }
+                    }
+                    this.bkgLearner.windowProperties.setSize(inheritedSize);
+                    this.windowProperties = this.bkgLearner.windowProperties;
+                    this.internalWindowEvaluator = null;
+                }
                 this.classifier = this.bkgLearner.classifier;
                 this.driftDetectionMethod = this.bkgLearner.driftDetectionMethod;
-                this.warningDetectionMethod = this.bkgLearner.warningDetectionMethod;                
+                this.warningDetectionMethod = this.bkgLearner.warningDetectionMethod;
                 this.evaluator = this.bkgLearner.evaluator;
                 this.createdOn = this.bkgLearner.createdOn;
-                this.bkgLearner = null; 
-        		} 
-            else { 
+                this.timesUsed = this.bkgLearner.timesUsed;
+                this.bkgLearner = null;
+            } else {
                 this.classifier.resetLearning();
                 this.createdOn = instancesSeen;
-                this.driftDetectionMethod = ((ChangeDetector) getPreparedClassOption(this.driftOption)).copy();
+                this.timesUsed = 0;
+                this.driftDetectionMethod = copyPreparedDetector(this.driftOption);
             }
             this.evaluator.reset();
         }
 
         public void trainOnInstance(Instance instance, double weight, long instancesSeen) {
-            Instance weightedInstance = (Instance) instance.copy();
+            Instance weightedInstance = instance.copy();
             weightedInstance.setWeight(instance.weight() * weight);
-            // Training active models and background models (if they exist). Retrieved old models are not trained.
-            this.classifier.trainOnInstance(weightedInstance);            
-            if(this.bkgLearner != null) this.bkgLearner.classifier.trainOnInstance(instance);
-        
-            //boolean toLog = true;            
-            // Should it use a drift detector? Also, is it a backgroundLearner? If so, then do not "incept" another one. 
-            if(this.useDriftDetector && !this.isBackgroundLearner) {
+            this.classifier.trainOnInstance(weightedInstance);
+            if (this.bkgLearner != null) {
+                this.bkgLearner.classifier.trainOnInstance(instance);
+            }
+
+            if (this.useDriftDetector && !this.isBackgroundLearner) {
                 boolean correctlyClassifies = this.classifier.correctlyClassifies(instance);
-                // Check for warning only if useBkgLearner is active
-                if(this.useBkgLearner) { 
-                    /*********** warning detection ***********/
-                    // Update the WARNING detection method
+                if (this.useBkgLearner) {
                     this.warningDetectionMethod.input(correctlyClassifies ? 0 : 1);
-                    // Check if there was a change – in case of false alarm this triggers warning again and the bkglearner gets replaced
-                    if(this.warningDetectionMethod.getChange()) {
+                    // Repeated warnings after a false alarm replace the pending background learner.
+                    if (this.warningDetectionMethod.getChange()) {
                         this.lastWarningOn = instancesSeen;
                         this.numberOfWarningsDetected++;
-                        //toLog = false;
-
-	    				   // 1 Update last error and make a backup of the current classifier in a concept object (the active one will be in use until the Drift is confirmed). 
-                        // As there is no false alarms explicit mechanism (bkgLeaners keep running till replaced), this has been moved here.
-                        if(this.useRecurringLearner) saveCurrentConcept();
-	                	   
-	                	   // 2 Start warning window to create bkg learner and retrieve old models (if option enabled)
+                        if (this.useRecurringLearner) {
+                            saveCurrentConcept();
+                        }
                         startWarningWindow();
-                    } 
+                    }
+                }
 
-                } /*********** drift detection ***********/
-                // Update the DRIFT detection method
+                // Check drift detector to compare background and Concept History candidates before replacing the active tree.
                 this.driftDetectionMethod.input(correctlyClassifies ? 0 : 1);
-                // Check if there was a change
-                if(this.driftDetectionMethod.getChange()) {
+                if (this.driftDetectionMethod.getChange()) {
                     this.lastDriftOn = instancesSeen;
                     this.numberOfDriftsDetected++;
-                    //toLog = false;
-                    
-          		   // 1 Compare DT results using Window method and pick the best one between concept history and bkg model.
-          		   // It returns the best model in the object of the bkgLearner
-                     if (this.useRecurringLearner)  selectNewActiveModel();
-                    
-	        		   // 2 Transition to new model
+                    if (this.useRecurringLearner) {
+                        selectNewActiveModel();
+                    }
                     this.reset();
-                } 
-            } if (eventsLogFile != null) {
-            		//# instance, model, event, last-error, #models;#active_warnings; models_on_warning, applicable_concepts_from_here, recurring_drift_to_history_id
-            		eventsLogFile.println(instancesSeen+";"+this.indexOriginal+";Train example"+";"
-                					  +this.evaluator.getFractionIncorrectlyClassified()+
-                					  ";"+conceptHistory.modelsOnWarning.size()+";"+conceptHistory.getNumberOfActiveWarnings()+
-                					  ";"+conceptHistory.modelsOnWarning+";"+"N/A"+";N/A"); 
-                //1279,1,WARNING-START,0.74,{F,T,F;F;F;F},N/A
+                }
             }
-        } 
-        
-        // Saves a backup of the active model that raised a warning to be stored in the concept history in case of drift.
-        public void saveCurrentConcept() {  
-        		// if(conceptHistory.historyList != null) // System.out.println("CONCEPT HISTORY SIZE IS: "+conceptHistory.historyList.size());
-        	
-        		// 1 Update last error before warning of the active classifier
-        		// This error is the total fraction of examples incorrectly classified since this model was active until now.
-    			this.lastError = this.evaluator.getFractionIncorrectlyClassified();  
-       			    			
-    			// 2 Copy Base learner for Concept History in case of Drift and store it on temporal object.
-    			// First, the internal evaluator will be null. 
-    			// It doesn't get initialized till once in the Concept History and the first warning arises. See it in startWarningWindow
-    			RCARFBaseLearner tmpConcept = new RCARFBaseLearner(this.indexOriginal, 
-    					(ARFHoeffdingTree) this.classifier.copy(), (BasicClassificationPerformanceEvaluator) this.evaluator.copy(), 
-    					this.createdOn, this.useBkgLearner, this.useDriftDetector, this.driftOption, this.warningOption, 
-    					true, this.useRecurringLearner, true, this.windowProperties.copy(), null, eventsLogFile);
-
-    			this.tmpCopyOfModel = new Concept(tmpConcept, 
-	    				this.createdOn, this.evaluator.getPerformanceMeasurements()[0].getValue(), this.lastWarningOn);
-	    		
-	    		// 3 Add the model accumulated error (from the start of the model) from the iteration before the warning
-	    		this.tmpCopyOfModel.setErrorBeforeWarning(this.lastError);
-	    		// A simple concept to be stored in the concept history that doesn't have a running learner.
-	    		// This doesn't train. It keeps the model as it was at the beginning of the training window to be stored in case of drift.
+            if (eventsLogFile != null && conceptHistory != null) {
+                logEventLine(
+                        instancesSeen
+                                + ";"
+                                + this.indexOriginal
+                                + ";Train example;"
+                                + this.evaluator.getFractionIncorrectlyClassified()
+                                + ";"
+                                + conceptHistory.modelsOnWarning.size()
+                                + ";"
+                                + conceptHistory.getNumberOfActiveWarnings()
+                                + ";"
+                                + conceptHistory.modelsOnWarning
+                                + ";N/A;N/A");
+            }
         }
-                
-        // Starts Warning window
+
+        public void saveCurrentConcept() {
+            // Snapshot the active tree at warning onset so an uncorrupted pre-drift copy can enter Concept History on drift.
+            this.lastError = this.evaluator.getFractionIncorrectlyClassified();
+            RCARFBaseLearner tmpConcept = new RCARFBaseLearner(
+                    this.indexOriginal,
+                    (ARFHoeffdingTree) this.classifier.copy(),
+                    (BasicClassificationPerformanceEvaluator) this.evaluator.copy(),
+                    this.createdOn,
+                    this.useBkgLearner,
+                    this.useDriftDetector,
+                    this.driftOption,
+                    this.warningOption,
+                    true,
+                    this.useRecurringLearner,
+                    true,
+                    this.windowProperties.copy(),
+                    null);
+            tmpConcept.timesUsed = this.timesUsed;
+
+            this.tmpCopyOfModel = new Concept(
+                    tmpConcept,
+                    this.createdOn,
+                    this.evaluator.getPerformanceMeasurements()[0].getValue(),
+                    this.lastWarningOn);
+            this.tmpCopyOfModel.timesUsed = this.timesUsed;
+            this.tmpCopyOfModel.setErrorBeforeWarning(this.lastError);
+        }
+
         public void startWarningWindow() {
-        		// 0 Reset warning window
-            	this.bkgLearner = null; 
-    	        if(useRecurringLearner) {    	        	
-	    	        	this.internalWindowEvaluator = null;
-	    	        
-	    	        // 1 Updating objects with warning. Turns on windows flag in Concept History.
-	            // Also, if the concept history is ready and it contains old models, add prior estimation and window size to each concepts history learner
-	        		conceptHistory.modelsOnWarning.put(this.indexOriginal, true);
-	            if(conceptHistory.historyList != null && conceptHistory.historyList.size() > 0) {
-			        	for (Concept oldModel : conceptHistory.historyList.values()) {
-			        		// If the concept internal evaluator has been initialized for any other model on warning, add window size and last error of current model on warning 
-			        		if (oldModel.ConceptLearner.internalWindowEvaluator != null) {
-			        			//// System.out.println("ADDING VALUES TO INTERNAL EVALUATOR OF CONCEPT "+oldModel.historyIndex+" IN POS "+this.indexOriginal);
-				        		((DynamicWindowClassificationPerformanceEvaluator) 
-				        			oldModel.ConceptLearner.internalWindowEvaluator).addModel(this.indexOriginal,this.lastError,this.windowProperties.windowSize);
-			        		} 
-			        		// Otherwise, initialize a new internal evaluator for the concept
-			        		else {
-			        			//// System.out.println("INSTANCIATING FOR THE FIRST TIME INTERNAL EVALUATOR FOR CONCEPT "+oldModel.historyIndex+" IN POS "+this.indexOriginal);
-		           			DynamicWindowClassificationPerformanceEvaluator tmpInternalWindow = new DynamicWindowClassificationPerformanceEvaluator(
-		           				this.windowProperties.getSize(), this.windowProperties.getIncrements(), this.windowProperties.getMinSize(),
-		                			this.lastError, this.windowProperties.getDecisionThreshold(),
-		                			this.windowProperties.getDynamicWindowInOldModelsFlag(), this.windowProperties.getResizingPolicy(),
-		                			this.indexOriginal, "created for old-retrieved classifier in ensembleIndex #"+this.indexOriginal);  	
-		           			tmpInternalWindow.reset(); 
-		           			
-		           			oldModel.ConceptLearner.internalWindowEvaluator = tmpInternalWindow;
-			        		}
-			        	}
-	            } 
-	            // System.out.println();
-	            // System.out.println("-------------------------------------------------");
-	            // System.out.println("WARNING ON IN MODEL #"+this.indexOriginal+". Warning flag status (activeModelPos, Flag): "+conceptHistory.modelsOnWarning);
-	            // System.out.println("CONCEPT HISTORY STATE AND APPLICABLE FROM THIS WARNING IS: "+conceptHistory.historyList.keySet().toString());
-	            // System.out.println("-------------------------------------------------");
-	            // System.out.println();
-	            //# instance, model, event, last-error, #models;#active_warnings; models_on_warning, applicable_concepts_from_here, recurring_drift_to_history_id
-	            if (eventsLogFile != null) {
-		            eventsLogFile.println(this.lastWarningOn+";"+this.indexOriginal+";WARNING-START"+";"+this.evaluator.getFractionIncorrectlyClassified()+
-		            		";"+conceptHistory.modelsOnWarning.size()+";"+conceptHistory.getNumberOfActiveWarnings()+
-		            		";"+conceptHistory.modelsOnWarning+";"+conceptHistory.historyList.keySet().toString()+";N/A");
-		            //1279,1,WARNING-START,0.74,{F,T,F;F;F;F},...
-	            }
-    	        } else {
-    	            // System.out.println();
-    	            // System.out.println("-------------------------------------------------");
-    	            // System.out.println("WARNING ON IN MODEL #"+this.indexOriginal);
-    	            // System.out.println("-------------------------------------------------");
-    	            // System.out.println();
-    	        }
+            // Attach this slot's warning window to all Concept History models and spawn a fresh background tree.
+            this.bkgLearner = null;
+            if (this.useRecurringLearner && conceptHistory != null) {
+                this.internalWindowEvaluator = null;
+                synchronized (conceptHistory) {
+                    conceptHistory.modelsOnWarning.put(this.indexOriginal, true);
+                    if (conceptHistory.historyList != null && !conceptHistory.historyList.isEmpty()) {
+                        for (Concept oldModel : conceptHistory.historyList.values()) {
+                            if (oldModel.ConceptLearner.internalWindowEvaluator != null) {
+                                oldModel.ConceptLearner.internalWindowEvaluator.addModel(
+                                        this.indexOriginal, this.lastError, this.windowProperties.windowSize);
+                            } else {
+                                DynamicWindowClassificationPerformanceEvaluator tmpInternalWindow =
+                                        new DynamicWindowClassificationPerformanceEvaluator(
+                                                this.windowProperties.getSize(),
+                                                this.windowProperties.getIncrements(),
+                                                this.windowProperties.getMinSize(),
+                                                this.lastError,
+                                                this.windowProperties.getDecisionThreshold(),
+                                                this.windowProperties.getDynamicWindowInOldModelsFlag(),
+                                                this.windowProperties.getResizingPolicy(),
+                                                this.indexOriginal,
+                                                "created for old-retrieved classifier in ensembleIndex #"
+                                                        + this.indexOriginal);
+                                tmpInternalWindow.reset();
+                                oldModel.ConceptLearner.internalWindowEvaluator = tmpInternalWindow;
+                            }
+                        }
+                    }
+                    if (eventsLogFile != null) {
+                        logEventLine(
+                                this.lastWarningOn
+                                        + ";"
+                                        + this.indexOriginal
+                                        + ";WARNING-START;"
+                                        + this.evaluator.getFractionIncorrectlyClassified()
+                                        + ";"
+                                        + conceptHistory.modelsOnWarning.size()
+                                        + ";"
+                                        + conceptHistory.getNumberOfActiveWarnings()
+                                        + ";"
+                                        + conceptHistory.modelsOnWarning
+                                        + ";"
+                                        + conceptHistory.historyList.keySet().toString()
+                                        + ";N/A");
+                    }
+                }
+            }
 
-            // 2 Create background Model
             createBkgModel();
-
-            // Update the warning detection object for the current object 
-            // (this effectively resets changes made to the object while it was still a bkg learner). 
-            this.warningDetectionMethod = ((ChangeDetector) getPreparedClassOption(this.warningOption)).copy();
+            this.warningDetectionMethod = copyPreparedDetector(this.warningOption);
         }
-        
-        // Creates BKG Model in warning window
+
         public void createBkgModel() {
-        		// Empty explicitely the BKG internal evaluator if enabled
-        		//if (this.bkgLearner != null) this.bkgLearner.internalWindowEvaluator.clear(); // I don't see any improvement
-        	
-            // 1 Create a new bkgTree classifier
             ARFHoeffdingTree bkgClassifier = (ARFHoeffdingTree) this.classifier.copy();
             bkgClassifier.resetLearning();
-                                    
-            // 2 Resets the evaluator
-            BasicClassificationPerformanceEvaluator bkgEvaluator = (BasicClassificationPerformanceEvaluator) this.evaluator.copy();
+
+            BasicClassificationPerformanceEvaluator bkgEvaluator =
+                    (BasicClassificationPerformanceEvaluator) this.evaluator.copy();
             bkgEvaluator.reset();
-            
-            // // System.out.println("------------------------------");
-            // // System.out.println("Create estimator for BKG model in position: "+this.indexOriginal);
-            // 3 Adding also internal evaluator (window) in bkgEvaluator (by @suarezcetrulo)
+
             DynamicWindowClassificationPerformanceEvaluator bkgInternalWindowEvaluator = null;
-            if(this.useRecurringLearner) {
-                bkgInternalWindowEvaluator = new DynamicWindowClassificationPerformanceEvaluator (
-                		this.windowProperties.getSize(),this.windowProperties.getIncrements(),this.windowProperties.getMinSize(),
-                		this.lastError,this.windowProperties.getDecisionThreshold(),true,this.windowProperties.getResizingPolicy(), 
-                		this.indexOriginal, "created for BKG classifier in ensembleIndex #"+this.indexOriginal);  
+            if (this.useRecurringLearner) {
+                bkgInternalWindowEvaluator = new DynamicWindowClassificationPerformanceEvaluator(
+                        this.windowProperties.getSize(),
+                        this.windowProperties.getIncrements(),
+                        this.windowProperties.getMinSize(),
+                        this.lastError,
+                        this.windowProperties.getDecisionThreshold(),
+                        true,
+                        this.windowProperties.getResizingPolicy(),
+                        this.indexOriginal,
+                        "created for BKG classifier in ensembleIndex #" + this.indexOriginal);
                 bkgInternalWindowEvaluator.reset();
             }
-            // // System.out.println("------------------------------");
-            
-            // 4 Create a new bkgLearner object
-            this.bkgLearner = new RCARFBaseLearner(indexOriginal, bkgClassifier, bkgEvaluator, this.lastWarningOn, 
-            		this.useBkgLearner, this.useDriftDetector, this.driftOption, this.warningOption, true, this.useRecurringLearner, false, 
-            									   this.windowProperties != null ? this.windowProperties.copy() : null, bkgInternalWindowEvaluator, eventsLogFile); // added last inputs parameter by @suarezcetrulo        	
+
+            this.bkgLearner = new RCARFBaseLearner(
+                    this.indexOriginal,
+                    bkgClassifier,
+                    bkgEvaluator,
+                    this.lastWarningOn,
+                    this.useBkgLearner,
+                    this.useDriftDetector,
+                    this.driftOption,
+                    this.warningOption,
+                    true,
+                    this.useRecurringLearner,
+                    false,
+                    this.windowProperties != null ? this.windowProperties.copy() : null,
+                    bkgInternalWindowEvaluator);
         }
-     
-        // Rank of concept history windows and make decision against bkg model
+
         public void selectNewActiveModel() {
-        		HashMap<Integer, Double> ranking = new HashMap<Integer, Double>();
-        		// 1 - Add old models: get each concept score for current warning model (this.indexOriginal - pos of this model with active warning in ensemble)
-        		// Concept History owns only one learner per historic concept. But each learner saves all model's independent window size and priorEstimation in a HashMap.
-	    		for (Concept auxConcept : conceptHistory.historyList.values()) 
-	    			// Only take into consideration Concepts sent to the Concept History after the current model raised a warning (see this consideration in reset*) 
-	    			if (auxConcept.ConceptLearner.internalWindowEvaluator != null && 
-	    					auxConcept.ConceptLearner.internalWindowEvaluator.containsIndex(this.indexOriginal))
-		    			ranking.put(auxConcept.getHistoryIndex(), ((DynamicWindowClassificationPerformanceEvaluator) 
-		    					auxConcept.ConceptLearner.internalWindowEvaluator).getFractionIncorrectlyClassified(this.indexOriginal));
-		    		
-	    		// Double check just in case the best concept is no longer in the concept history, or some concepts where created after the current model raised warning.
-	    		// ranking = updateWithExistingConcepts(ranking);
-	    		
-	    		// If there are no available choices, the new active model will be the background one. Each bkg model has its own learner.
-    			if(ranking.size()>0) {
-		    		// 2 Compare this against the background model 
-		    		if(this.bkgLearner != null && Collections.min(ranking.values())<=((DynamicWindowClassificationPerformanceEvaluator) 
-							this.bkgLearner.internalWindowEvaluator).getFractionIncorrectlyClassified(this.bkgLearner.indexOriginal)){
-		        		//// System.out.println(ranking.size()); // TODO: debugging
-		        		//// System.out.println(getMinKey(ranking)); // TODO: debugging
-	    	            // System.out.println("RECURRING DRIFT RESET IN POSITION #"+this.indexOriginal+" TO MODEL #"+conceptHistory.historyList.get(getMinKey(ranking)).ensembleIndex); //+this.bkgLearner.indexOriginal);   
-		    			if (eventsLogFile != null) {
-				        //# instance, model, event, last-error, #models;#active_warnings; models_on_warning, applicable_concepts_from_here, recurring_drift_to_history_id
-			    			eventsLogFile.println(this.lastDriftOn+";"+this.indexOriginal+";RECURRING DRIFT"+";"+this.evaluator.getFractionIncorrectlyClassified()+
-			    					";"+conceptHistory.modelsOnWarning.size()+";"+conceptHistory.getNumberOfActiveWarnings()+
-			    					";"+conceptHistory.modelsOnWarning+";"+"N/A"+";"+conceptHistory.historyList.get(getMinKey(ranking)).ensembleIndex);
-			            //1279,1,WARNING-START,0.74,{F,T,F;F;F;F},...
-		    			}
-		    			// Extracts best recurring learner form concept history. It no longer exists in the concept history
-		    			RCARFBaseLearner extracted = conceptHistory.extractConcept(getMinKey(ranking));
-		    			if (extracted != null) {
-		    				this.bkgLearner = extracted;
-		    			}
-		    		} else {
-		    			// System.out.println("The minimum recurrent concept error: "+
-		    			//		Collections.min(ranking.values())+" is not better than the bbk learner one: "+
-		    			//		((DynamicWindowClassificationPerformanceEvaluator) 
-		    			//				this.bkgLearner.internalWindowEvaluator).getFractionIncorrectlyClassified(this.bkgLearner.indexOriginal));
-	    	            // System.out.println("DRIFT RESET IN MODEL #"+this.indexOriginal+" TO NEW BKG MODEL #"+this.bkgLearner.indexOriginal); 
-		    			if (eventsLogFile != null) {
-			            //# instance, model, event, last-error, #models;#active_warnings; models_on_warning, applicable_concepts_from_here, recurring_drift_to_history_id
-			    			eventsLogFile.println(this.lastDriftOn+";"+this.indexOriginal+";DRIFT TO BKG MODEL"+";"+this.evaluator.getFractionIncorrectlyClassified()+
-			    					";"+conceptHistory.modelsOnWarning.size()+";"+conceptHistory.getNumberOfActiveWarnings()+
-			    					";"+conceptHistory.modelsOnWarning+";"+"N/A"+";"+"N/A");
-				        //1279,1,WARNING-START,0.74,{F,T,F;F;F;F},...
-		    			}
-		    		}
-    			} else {
-    				// System.out.println("0 applicable concepts for model  #"+this.indexOriginal+" in concept history.");
-    	            // System.out.println("DRIFT RESET IN POSITION #"+this.indexOriginal+" TO NEW BKG MODEL"); 
-    				if (eventsLogFile != null) {
-		            //# instance, model, event, last-error, #models;#active_warnings; models_on_warning, applicable_concepts_from_here, recurring_drift_to_history_id
-	    				eventsLogFile.println(this.lastDriftOn+";"+this.indexOriginal+";DRIFT TO BKG MODEL"+";"+this.evaluator.getFractionIncorrectlyClassified()+
-	    						";"+conceptHistory.modelsOnWarning.size()+";"+conceptHistory.getNumberOfActiveWarnings()+
-	    						";"+conceptHistory.modelsOnWarning+";"+"N/A"+";"+"N/A");
-    				}
-    			}
-        }
-        
-        /*private HashMap<Integer, Double> updateWithExistingConcepts(HashMap<Integer, Double> ranking) {
-	    		if(ranking.size()>0) {
-	    			int min = getMinKey(ranking);
-	    			if(!conceptHistory.historyList.containsKey(min)) {
-	    				ranking.remove(min);
-	    				if(ranking.size()>0) ranking = updateWithExistingConcepts(ranking);
-		    		}
-	    		} return ranking;
-        }*/
-        
-        // Aux method for getting the best classifier in a hashMap of (int modelIndex, double averageErrorInWindow) 
-        private Integer getMinKey(Map<Integer, Double> map) {
-        	    Integer minKey = null;
-        	    // System.out.println("map is: "+map+" number of keys is: "+map.keySet().size()); // TODO. debugging
-            double minValue = Double.MAX_VALUE;
-            for(Integer key : map.keySet()) {
-            		// System.out.println("Key is:"+key+" with value: "+map.get(key));
-                 double value = map.get(key);
-                 if(value < minValue) {
-                	   // System.out.println("Min error is: "+ value+" with key: "+key);
-                    minValue = value;
-                    minKey = key;
+            // Compare applicable Concept History models against the background tree over the warning window.
+            if (conceptHistory == null) {
+                return;
+            }
+            synchronized (conceptHistory) {
+                HashMap<Integer, Double> ranking = new HashMap<Integer, Double>();
+                for (Concept auxConcept : conceptHistory.historyList.values()) {
+                    if (auxConcept.ConceptLearner.internalWindowEvaluator != null
+                            && auxConcept.ConceptLearner.internalWindowEvaluator.containsIndex(
+                                    this.indexOriginal)) {
+                        ranking.put(
+                                auxConcept.getHistoryIndex(),
+                                auxConcept.ConceptLearner.internalWindowEvaluator
+                                        .getFractionIncorrectlyClassified(this.indexOriginal));
+                    }
                 }
-            } return minKey;
+
+                if (!ranking.isEmpty()) {
+                    if (this.bkgLearner != null
+                            && Collections.min(ranking.values())
+                                    <= this.bkgLearner.internalWindowEvaluator.getFractionIncorrectlyClassified(
+                                            this.bkgLearner.indexOriginal)) {
+                        Integer bestKey = getMinKey(ranking);
+                        Concept chosen = conceptHistory.historyList.get(bestKey);
+                        if (eventsLogFile != null && chosen != null) {
+                            logEventLine(
+                                    this.lastDriftOn
+                                            + ";"
+                                            + this.indexOriginal
+                                            + ";RECURRING DRIFT;"
+                                            + this.evaluator.getFractionIncorrectlyClassified()
+                                            + ";"
+                                            + conceptHistory.modelsOnWarning.size()
+                                            + ";"
+                                            + conceptHistory.getNumberOfActiveWarnings()
+                                            + ";"
+                                            + conceptHistory.modelsOnWarning
+                                            + ";N/A;"
+                                            + chosen.ensembleIndex);
+                        }
+                        RCARFBaseLearner extracted = conceptHistory.extractConcept(bestKey);
+                        if (extracted != null) {
+                            this.bkgLearner = extracted;
+                        }
+                    } else if (eventsLogFile != null) {
+                        logEventLine(
+                                this.lastDriftOn
+                                        + ";"
+                                        + this.indexOriginal
+                                        + ";DRIFT TO BKG MODEL;"
+                                        + this.evaluator.getFractionIncorrectlyClassified()
+                                        + ";"
+                                        + conceptHistory.modelsOnWarning.size()
+                                        + ";"
+                                        + conceptHistory.getNumberOfActiveWarnings()
+                                        + ";"
+                                        + conceptHistory.modelsOnWarning
+                                        + ";N/A;N/A");
+                    }
+                } else if (eventsLogFile != null) {
+                    logEventLine(
+                            this.lastDriftOn
+                                    + ";"
+                                    + this.indexOriginal
+                                    + ";DRIFT TO BKG MODEL;"
+                                    + this.evaluator.getFractionIncorrectlyClassified()
+                                    + ";"
+                                    + conceptHistory.modelsOnWarning.size()
+                                    + ";"
+                                    + conceptHistory.getNumberOfActiveWarnings()
+                                    + ";"
+                                    + conceptHistory.modelsOnWarning
+                                    + ";N/A;N/A");
+                }
+            }
         }
- 
+
+        private Integer getMinKey(Map<Integer, Double> map) {
+            Integer minKey = null;
+            double minValue = Double.MAX_VALUE;
+            for (Entry<Integer, Double> entry : map.entrySet()) {
+                if (entry.getValue() < minValue) {
+                    minValue = entry.getValue();
+                    minKey = entry.getKey();
+                }
+            }
+            return minKey;
+        }
+
         public double[] getVotesForInstance(Instance instance) {
             DoubleVector vote = new DoubleVector(this.classifier.getVotesForInstance(instance));
             return vote.getArrayRef();
         }
     }
-    
-    /***
-     * Inner class to assist with the multi-thread execution. 
-     */
-    protected class TrainingRunnable implements Runnable, Callable<Integer> {
-        final private RCARFBaseLearner learner;
-        final private Instance instance;
-        final private double weight;
-        final private long instancesSeen;
 
-        public TrainingRunnable(RCARFBaseLearner learner, Instance instance, 
-                double weight, long instancesSeen) {
+    protected class TrainingRunnable implements Runnable, Callable<Integer> {
+
+        private final RCARFBaseLearner learner;
+        private final Instance instance;
+        private final double weight;
+        private final long instancesSeen;
+
+        public TrainingRunnable(
+                RCARFBaseLearner learner, Instance instance, double weight, long instancesSeen) {
             this.learner = learner;
             this.instance = instance;
             this.weight = weight;
@@ -840,226 +966,239 @@ public class RecurringConceptsAdaptiveRandomForest extends AbstractClassifier im
 
         @Override
         public void run() {
-            learner.trainOnInstance(this.instance, this.weight, this.instancesSeen); // TODO. add the events log file here
+            this.learner.trainOnInstance(this.instance, this.weight, this.instancesSeen);
         }
 
         @Override
-        public Integer call() throws Exception {
+        public Integer call() {
             run();
             return 0;
         }
     }
-    
-    
-    //Concept_history = (list of concept_representations)
-    // Concurrent per-ensemble Concept History for all DTs that run in parallel
-    public static class ConceptHistory {
 
-    		// Concurrent Concept History List
-    		public ConcurrentHashMap<Integer,Concept> historyList = new ConcurrentHashMap<Integer,Concept>();
-    		public AtomicInteger lastID = new AtomicInteger(0);
-    		public int maxSize = 0;
-    		
-    		// List of ensembles with an active warning used as to determine if the history list evaluators should be in use
-    		public ConcurrentHashMap<Integer,Boolean> modelsOnWarning = new ConcurrentHashMap<Integer,Boolean>();
+    /**
+     * Thread-safe per-ensemble Concept History with optional Least-Used First-Out (LUFO) eviction.
+     */
+    public static class ConceptHistory implements Serializable {
 
-    		public ConceptHistory() {
-    			this(0);
-    		}
+        private static final long serialVersionUID = 1L;
 
-    		public ConceptHistory(int maxSize) {
-    			this.maxSize = maxSize;
-    		}
+        public ConcurrentHashMap<Integer, Concept> historyList = new ConcurrentHashMap<Integer, Concept>();
+        public AtomicInteger lastID = new AtomicInteger(0);
+        public int maxSize = 0;
+        public ConcurrentHashMap<Integer, Boolean> modelsOnWarning = new ConcurrentHashMap<Integer, Boolean>();
 
-    		public synchronized void addConcept(Concept c) {
-    			if (maxSize > 0 && historyList.size() >= maxSize) {
-    				Integer victimKey = null;
-    				int minUses = Integer.MAX_VALUE;
-    				int oldestId = Integer.MAX_VALUE;
-    				for (Concept existing : historyList.values()) {
-    					if (existing.timesUsed < minUses || (existing.timesUsed == minUses && existing.historyIndex < oldestId)) {
-    						minUses = existing.timesUsed;
-    						oldestId = existing.historyIndex;
-    						victimKey = existing.historyIndex;
-    					}
-    				}
-    				if (victimKey != null) historyList.remove(victimKey);
-    			}
-    			historyList.put(c.historyIndex, c);
-    		}
-
-	    public RCARFBaseLearner extractConcept(int key) {
-	    		Concept removed = historyList.remove(key);
-			return removed != null ? removed.getBaseLearner() : null;
-	    }
-	    
-	    public int getNumberOfActiveWarnings() {
-	    		int count = 0;
-	    		for(Boolean value: modelsOnWarning.values()) if (value) count++;
-	    		return count;
-	    }
-	    
-		public Set<Entry<Integer,Concept>> getConceptHistoryEntrySet() {
-			return historyList.entrySet();
+        public ConceptHistory() {
+            this(0);
         }
-	        
-        // Getters
+
+        public ConceptHistory(int maxSize) {
+            this.maxSize = maxSize;
+        }
+
+        public synchronized void addConcept(Concept c) {
+            // Evict the least-used concept (breaking ties by oldest historyIndex) when LUFO capacity (-n) is reached.
+            if (this.maxSize > 0 && this.historyList.size() >= this.maxSize) {
+                Integer victimKey = null;
+                int minUses = Integer.MAX_VALUE;
+                int oldestId = Integer.MAX_VALUE;
+                for (Concept existing : this.historyList.values()) {
+                    if (existing.timesUsed < minUses
+                            || (existing.timesUsed == minUses && existing.historyIndex < oldestId)) {
+                        minUses = existing.timesUsed;
+                        oldestId = existing.historyIndex;
+                        victimKey = existing.historyIndex;
+                    }
+                }
+                if (victimKey != null) {
+                    this.historyList.remove(victimKey);
+                }
+            }
+            this.historyList.put(c.historyIndex, c);
+        }
+
+        public synchronized RCARFBaseLearner extractConcept(int key) {
+            Concept removed = this.historyList.remove(key);
+            if (removed == null) {
+                return null;
+            }
+            removed.timesUsed++;
+            RCARFBaseLearner learner = removed.getBaseLearner();
+            if (learner != null) {
+                learner.timesUsed = removed.timesUsed;
+            }
+            return learner;
+        }
+
+        public int getNumberOfActiveWarnings() {
+            int count = 0;
+            for (Boolean value : this.modelsOnWarning.values()) {
+                if (Boolean.TRUE.equals(value)) {
+                    count++;
+                }
+            }
+            return count;
+        }
+
+        public Set<Entry<Integer, Concept>> getConceptHistoryEntrySet() {
+            return this.historyList.entrySet();
+        }
+
         public int nextID() {
-        		return lastID.getAndIncrement();
+            return this.lastID.getAndIncrement();
         }
     }
-    
-    //Concept_representation = (model, last_weight, last_used_timestamp, conceptual_vector)
-    public class Concept {
 
-    		// Concept attributes
-    		protected int ensembleIndex; // position that it had in the ensemble. for reference only.
-    		protected int historyIndex; // id in concept history
-    		
-    		// Stats
-    		protected long createdOn;
-    		protected long instancesSeen;
-    		protected double classifiedInstances;
-    		protected double errorBeforeWarning;
-    		protected int timesUsed = 0;
-    		
-    		// Learner
-    		public RCARFBaseLearner ConceptLearner;
+    public static class Concept implements Serializable {
 
-    		// Constructor
-    		public Concept (RCARFBaseLearner ConceptLearner, long createdOn, double classifiedInstances, long instancesSeen) {
-    			// Extra info
-	    		this.createdOn=createdOn;
-	    		this.instancesSeen=instancesSeen;
-	    		this.classifiedInstances=classifiedInstances;
-	    		this.ensembleIndex=ConceptLearner.indexOriginal;
+        private static final long serialVersionUID = 1L;
 
-	    		// Learner
-    			this.ConceptLearner = ConceptLearner;
-    		}
-    		
-    		public void addHistoryID(int id){
-    			this.historyIndex=id;
-    		}
-    		
-	    	    
-	    public int getEnsembleIndex() {
-			return this.ensembleIndex;	    	
-	    }
-	    
-	    public int getHistoryIndex() {
-	    		return this.historyIndex;
-	    }
-	    
-	    public RCARFBaseLearner getBaseLearner() {
-			return this.ConceptLearner;	    	
-	    }   
-	    
-	    // Setters
-	    
-	    public void setErrorBeforeWarning(double value) {
-	    		this.errorBeforeWarning=value;
-	    }
-	}
-    
-    
-    // Window-related parameters for classifier internal comparisons during the warning window 
-    public class Window{
-    	
-	    	// Window properties
-	    	int windowSize;   
-	    	int windowDefaultSize;   
-	    	int windowIncrements;
-	    	int minWindowSize;
-	    	double decisionThreshold;
-	    	int windowResizePolicy;
-	    	boolean backgroundDynamicWindowsFlag;
-	    	boolean rememberWindowSize;	    	
+        protected int ensembleIndex;
+        protected int historyIndex;
+        protected long createdOn;
+        protected long instancesSeen;
+        protected double classifiedInstances;
+        protected double errorBeforeWarning;
+        protected int timesUsed = 0;
+        public RCARFBaseLearner ConceptLearner;
 
-		public Window(int windowSize, int windowIncrements, int minWindowSize, 
-					  double decisionThreshold, boolean rememberWindowSize, 
-					  boolean backgroundDynamicWindowsFlag, int windowResizePolicy) {
-			this.windowSize=windowSize;
-			this.windowDefaultSize=windowSize; // the default size of a window could change overtime if there is window sizw inheritance enabled
-			this.windowIncrements=windowIncrements;
-			this.minWindowSize=minWindowSize;
-			this.decisionThreshold=decisionThreshold;
-			this.backgroundDynamicWindowsFlag=backgroundDynamicWindowsFlag;
-			this.windowResizePolicy=windowResizePolicy;
-			this.rememberWindowSize=rememberWindowSize;
-		}
-		
-		public Window copy() {
-			return new Window(this.windowSize, this.windowIncrements, this.minWindowSize, 
-					  this.decisionThreshold, this.rememberWindowSize, 
-					  this.backgroundDynamicWindowsFlag, this.windowResizePolicy) ;
-		}
-		
-		public int getSize() {
-			return this.windowSize;
-		}
+        public Concept(
+                RCARFBaseLearner conceptLearner,
+                long createdOn,
+                double classifiedInstances,
+                long instancesSeen) {
+            this.createdOn = createdOn;
+            this.instancesSeen = instancesSeen;
+            this.classifiedInstances = classifiedInstances;
+            this.ensembleIndex = conceptLearner.indexOriginal;
+            this.ConceptLearner = conceptLearner;
+        }
 
-		public void setSize(int windowSize) {
-			this.windowSize = windowSize;
-		}
+        public void addHistoryID(int id) {
+            this.historyIndex = id;
+        }
 
-		public int getIncrements() {
-			return this.windowIncrements;
-		}
+        public int getEnsembleIndex() {
+            return this.ensembleIndex;
+        }
 
-		public void setIncrements(int windowIncrements) {
-			this.windowIncrements = windowIncrements;
-		}
+        public int getHistoryIndex() {
+            return this.historyIndex;
+        }
 
-		public int getDefaultSize() {
-			return this.windowDefaultSize;
-		}
+        public RCARFBaseLearner getBaseLearner() {
+            return this.ConceptLearner;
+        }
 
-		public void setDefaultSize(int windowDefaultSize) {
-			this.windowDefaultSize = windowDefaultSize;
-		}
-				
-		public int getMinSize() {
-			return this.minWindowSize;
-		}
-
-		public void setMinSize(int minWindowSize) {
-			this.minWindowSize = minWindowSize;
-		}
-
-		public double getDecisionThreshold() {
-			return this.decisionThreshold;
-		}
-
-		public void setDecisionThreshold(double decisionThreshold) {
-			this.decisionThreshold = decisionThreshold;
-		}
-		
-		public boolean getRememberSizeFlag(){
-			return this.rememberWindowSize;
-		}
-		
-		public void setRememberSizeFlag(boolean flag){
-			this.rememberWindowSize=flag;
-		}
-		
-		public int getResizingPolicy() {
-			return this.windowResizePolicy;
-		}
-
-		public void setResizingPolicy(int value) {
-			this.windowResizePolicy = value;
-		}
-		
-		public boolean getDynamicWindowInOldModelsFlag() {
-			return this.backgroundDynamicWindowsFlag;
-		}
-
-		public void getDynamicWindowInOldModelsFlag(boolean flag) {
-			this.backgroundDynamicWindowsFlag = flag;
-		}
-		
+        public void setErrorBeforeWarning(double value) {
+            this.errorBeforeWarning = value;
+        }
     }
-    
-    
+
+    public static class Window implements Serializable {
+
+        private static final long serialVersionUID = 1L;
+
+        int windowSize;
+        int windowDefaultSize;
+        int windowIncrements;
+        int minWindowSize;
+        double decisionThreshold;
+        int windowResizePolicy;
+        boolean backgroundDynamicWindowsFlag;
+        boolean rememberWindowSize;
+
+        public Window(
+                int windowSize,
+                int windowIncrements,
+                int minWindowSize,
+                double decisionThreshold,
+                boolean rememberWindowSize,
+                boolean backgroundDynamicWindowsFlag,
+                int windowResizePolicy) {
+            this.windowSize = windowSize;
+            this.windowDefaultSize = windowSize;
+            this.windowIncrements = windowIncrements;
+            this.minWindowSize = minWindowSize;
+            this.decisionThreshold = decisionThreshold;
+            this.backgroundDynamicWindowsFlag = backgroundDynamicWindowsFlag;
+            this.windowResizePolicy = windowResizePolicy;
+            this.rememberWindowSize = rememberWindowSize;
+        }
+
+        public Window copy() {
+            return new Window(
+                    this.windowSize,
+                    this.windowIncrements,
+                    this.minWindowSize,
+                    this.decisionThreshold,
+                    this.rememberWindowSize,
+                    this.backgroundDynamicWindowsFlag,
+                    this.windowResizePolicy);
+        }
+
+        public int getSize() {
+            return this.windowSize;
+        }
+
+        public void setSize(int windowSize) {
+            this.windowSize = windowSize;
+        }
+
+        public int getIncrements() {
+            return this.windowIncrements;
+        }
+
+        public void setIncrements(int windowIncrements) {
+            this.windowIncrements = windowIncrements;
+        }
+
+        public int getDefaultSize() {
+            return this.windowDefaultSize;
+        }
+
+        public void setDefaultSize(int windowDefaultSize) {
+            this.windowDefaultSize = windowDefaultSize;
+        }
+
+        public int getMinSize() {
+            return this.minWindowSize;
+        }
+
+        public void setMinSize(int minWindowSize) {
+            this.minWindowSize = minWindowSize;
+        }
+
+        public double getDecisionThreshold() {
+            return this.decisionThreshold;
+        }
+
+        public void setDecisionThreshold(double decisionThreshold) {
+            this.decisionThreshold = decisionThreshold;
+        }
+
+        public boolean getRememberSizeFlag() {
+            return this.rememberWindowSize;
+        }
+
+        public void setRememberSizeFlag(boolean flag) {
+            this.rememberWindowSize = flag;
+        }
+
+        public int getResizingPolicy() {
+            return this.windowResizePolicy;
+        }
+
+        public void setResizingPolicy(int value) {
+            this.windowResizePolicy = value;
+        }
+
+        public boolean getDynamicWindowInOldModelsFlag() {
+            return this.backgroundDynamicWindowsFlag;
+        }
+
+        public void setDynamicWindowInOldModelsFlag(boolean flag) {
+            this.backgroundDynamicWindowsFlag = flag;
+        }
+    }
 }
