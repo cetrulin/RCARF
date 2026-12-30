@@ -316,6 +316,7 @@ public class RCARF extends AbstractClassifier implements MultiClassClassifier {
         }
         initExecutorIfNeeded();
 
+        // 1. Evaluate historical Concept History models only while at least one tree has an open warning window.
         if (!this.disableRecurringDriftDetectionOption.isSet()
                 && this.conceptHistory != null
                 && this.conceptHistory.historyList != null
@@ -336,8 +337,10 @@ public class RCARF extends AbstractClassifier implements MultiClassClassifier {
             DoubleVector vote = new DoubleVector(this.ensemble[i].getVotesForInstance(instance));
             InstanceExample example = new InstanceExample(instance);
 
+            // 2. Evaluate the active learner on the incoming instance.
             this.ensemble[i].evaluator.addResult(example, vote.getArrayRef());
 
+            // 3. While a warning window is open on slot i, evaluate its background learner for drift comparison.
             if (!this.disableRecurringDriftDetectionOption.isSet()
                     && this.ensemble[i].bkgLearner != null
                     && this.ensemble[i].bkgLearner.internalWindowEvaluator != null
@@ -443,6 +446,7 @@ public class RCARF extends AbstractClassifier implements MultiClassClassifier {
 
         this.subspaceSize = this.mFeaturesPerTreeSizeOption.getValue();
 
+        // Only instantiate Concept History when explicit recurring-concept handling is enabled.
         if (!this.disableRecurringDriftDetectionOption.isSet()) {
             this.conceptHistory = new ConceptHistory(this.maxConceptHistorySizeOption.getValue());
         }
@@ -461,6 +465,7 @@ public class RCARF extends AbstractClassifier implements MultiClassClassifier {
             this.eventsLogFile = null;
         }
 
+        // Compute feature subspace size m from mFeaturesModeOption and mFeaturesPerTreeSizeOption (negative % means 100% - |m|).
         int n = instance.numAttributes() - 1;
         switch (this.mFeaturesModeOption.getChosenIndex()) {
             case RCARF.FEATURES_SQRT:
@@ -479,6 +484,7 @@ public class RCARF extends AbstractClassifier implements MultiClassClassifier {
                 break;
         }
 
+        // Resolve negative relative subspace sizes (n - |m|) and clamp m to [1, n].
         if (this.subspaceSize < 0) {
             this.subspaceSize = n + this.subspaceSize;
         }
@@ -611,9 +617,11 @@ public class RCARF extends AbstractClassifier implements MultiClassClassifier {
         }
 
         public void reset() {
+            // Transition to the winning background or retrieved Concept History learner when available.
             if (this.useBkgLearner && this.bkgLearner != null) {
                 if (this.useRecurringLearner && conceptHistory != null) {
                     synchronized (conceptHistory) {
+                        // Close this slot's warning window across Concept History evaluators and archive the pre-warning snapshot.
                         conceptHistory.modelsOnWarning.put(this.indexOriginal, false);
                         if (conceptHistory.historyList != null && !conceptHistory.historyList.isEmpty()) {
                             for (Concept oldModel : conceptHistory.historyList.values()) {
@@ -631,6 +639,7 @@ public class RCARF extends AbstractClassifier implements MultiClassClassifier {
                         }
                     }
 
+                    // Inherit the dynamically resized window when -i (rememberConceptWindow) is active.
                     int inheritedSize = this.bkgLearner.windowProperties.windowDefaultSize;
                     if (this.bkgLearner.windowProperties.rememberWindowSize
                             && this.bkgLearner.internalWindowEvaluator != null) {
@@ -673,6 +682,7 @@ public class RCARF extends AbstractClassifier implements MultiClassClassifier {
             boolean falseAlarm = false;
             if (this.useDriftDetector && !this.isBackgroundLearner) {
                 boolean correctlyClassifies = this.classifier.correctlyClassifies(instance);
+                // Check warning detector to snapshot the pre-warning model and open a background comparison window.
                 if (this.useBkgLearner) {
                     this.warningDetectionMethod.input(correctlyClassifies ? 0 : 1);
                     if (this.warningDetectionMethod.getChange()) {
@@ -685,6 +695,7 @@ public class RCARF extends AbstractClassifier implements MultiClassClassifier {
                     }
                 }
 
+                // Check drift detector to compare background and Concept History candidates before replacing the active model.
                 this.driftDetectionMethod.input(correctlyClassifies ? 0 : 1);
                 if (this.driftDetectionMethod.getChange()) {
                     this.lastDriftOn = instancesSeen;
@@ -707,6 +718,7 @@ public class RCARF extends AbstractClassifier implements MultiClassClassifier {
         }
 
         public void saveCurrentConcept() {
+            // Snapshot the active learner at warning onset so an uncorrupted pre-drift copy can enter Concept History on drift.
             this.lastError = this.evaluator.getFractionIncorrectlyClassified();
             RCARFBaseLearner snapshot = new RCARFBaseLearner(
                     this.indexOriginal,
@@ -736,6 +748,7 @@ public class RCARF extends AbstractClassifier implements MultiClassClassifier {
         }
 
         public void startWarningWindow() {
+            // Attach this slot's warning window to all Concept History models and spawn a fresh background learner.
             this.bkgLearner = null;
             if (this.useRecurringLearner && conceptHistory != null) {
                 this.internalWindowEvaluator = null;
@@ -822,6 +835,7 @@ public class RCARF extends AbstractClassifier implements MultiClassClassifier {
          * @return {@code true} if the drift signal is filtered as a false alarm
          */
         public boolean selectNextActiveModel() {
+            // Mode -k > 0: treat a drift signal without an active warning background learner as a false alarm.
             if (this.driftDecisionMechanism > 0 && this.bkgLearner == null) {
                 return registerDriftFalseAlarm();
             }
@@ -839,6 +853,7 @@ public class RCARF extends AbstractClassifier implements MultiClassClassifier {
                     errorOfBestRanked = Collections.min(ranking.values());
                 }
 
+                // Mode -k 2: also filter as a false alarm if the active learner still outperforms both background and CH.
                 if (this.driftDecisionMechanism == 2) {
                     if (this.bkgLearner != null && activeBetterThanBKGbaseClassifier()) {
                         if (!ranking.isEmpty() && !activeBetterThanCHbaseClassifier(errorOfBestRanked)) {
@@ -1149,6 +1164,7 @@ public class RCARF extends AbstractClassifier implements MultiClassClassifier {
         }
 
         public synchronized void addConcept(Concept c) {
+            // Evict the least-used concept (breaking ties by oldest historyIndex) when LUFO capacity (-n) is reached.
             if (this.maxSize > 0 && this.historyList.size() >= this.maxSize) {
                 Integer victimKey = null;
                 int minUses = Integer.MAX_VALUE;

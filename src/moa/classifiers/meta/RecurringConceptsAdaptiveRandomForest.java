@@ -301,6 +301,7 @@ public class RecurringConceptsAdaptiveRandomForest extends AbstractClassifier im
         }
         initExecutorIfNeeded();
 
+        // 1. Evaluate historical Concept History models only while at least one tree has an open warning window.
         if (!this.disableRecurringDriftDetectionOption.isSet()
                 && this.conceptHistory != null
                 && this.conceptHistory.historyList != null
@@ -320,8 +321,10 @@ public class RecurringConceptsAdaptiveRandomForest extends AbstractClassifier im
         for (int i = 0; i < this.ensemble.length; i++) {
             DoubleVector vote = new DoubleVector(this.ensemble[i].getVotesForInstance(instance));
             InstanceExample example = new InstanceExample(instance);
+            // 2. Evaluate the active tree on the incoming instance.
             this.ensemble[i].evaluator.addResult(example, vote.getArrayRef());
 
+            // 3. While a warning window is open on slot i, evaluate its background tree for drift comparison.
             if (!this.disableRecurringDriftDetectionOption.isSet()
                     && this.ensemble[i].bkgLearner != null
                     && this.ensemble[i].bkgLearner.internalWindowEvaluator != null
@@ -331,6 +334,7 @@ public class RecurringConceptsAdaptiveRandomForest extends AbstractClassifier im
                 this.ensemble[i].bkgLearner.internalWindowEvaluator.addResult(example, bkgVote.getArrayRef());
             }
 
+            // Online Poisson resampling weight (Oza and Russell, 2001).
             int k = MiscUtils.poisson(this.lambdaOption.getValue(), this.classifierRandom);
             if (k > 0) {
                 if (this.executor != null) {
@@ -430,6 +434,7 @@ public class RecurringConceptsAdaptiveRandomForest extends AbstractClassifier im
                 new BasicClassificationPerformanceEvaluator();
         this.subspaceSize = this.mFeaturesPerTreeSizeOption.getValue();
 
+        // Only instantiate Concept History when explicit recurring-concept handling is enabled.
         if (!this.disableRecurringDriftDetectionOption.isSet()) {
             this.conceptHistory = new ConceptHistory(this.maxConceptHistorySizeOption.getValue());
         }
@@ -450,6 +455,7 @@ public class RecurringConceptsAdaptiveRandomForest extends AbstractClassifier im
             this.eventsLogFile = null;
         }
 
+        // Compute feature subspace size m from mFeaturesModeOption and mFeaturesPerTreeSizeOption (negative % means 100% - |m|).
         int n = instance.numAttributes() - 1;
         switch (this.mFeaturesModeOption.getChosenIndex()) {
             case FEATURES_SQRT:
@@ -468,6 +474,7 @@ public class RecurringConceptsAdaptiveRandomForest extends AbstractClassifier im
                 break;
         }
 
+        // Resolve negative relative subspace sizes (n - |m|) and clamp m to [1, n].
         if (this.subspaceSize < 0) {
             this.subspaceSize = n + this.subspaceSize;
         }
@@ -620,9 +627,11 @@ public class RecurringConceptsAdaptiveRandomForest extends AbstractClassifier im
         }
 
         public void reset() {
+            // Transition to the winning background or retrieved Concept History tree when available.
             if (this.useBkgLearner && this.bkgLearner != null) {
                 if (this.useRecurringLearner && conceptHistory != null) {
                     synchronized (conceptHistory) {
+                        // Close this slot's warning window across Concept History evaluators and archive the pre-warning snapshot.
                         conceptHistory.modelsOnWarning.put(this.indexOriginal, false);
                         if (conceptHistory.historyList != null && !conceptHistory.historyList.isEmpty()) {
                             for (Concept oldModel : conceptHistory.historyList.values()) {
@@ -640,6 +649,7 @@ public class RecurringConceptsAdaptiveRandomForest extends AbstractClassifier im
                         }
                     }
 
+                    // Inherit the dynamically resized window when -i (rememberConceptWindow) is active.
                     int inheritedSize = this.bkgLearner.windowProperties.windowDefaultSize;
                     if (this.bkgLearner.windowProperties.rememberWindowSize
                             && this.bkgLearner.internalWindowEvaluator != null) {
@@ -694,6 +704,7 @@ public class RecurringConceptsAdaptiveRandomForest extends AbstractClassifier im
                     }
                 }
 
+                // Check drift detector to compare background and Concept History candidates before replacing the active tree.
                 this.driftDetectionMethod.input(correctlyClassifies ? 0 : 1);
                 if (this.driftDetectionMethod.getChange()) {
                     this.lastDriftOn = instancesSeen;
@@ -722,6 +733,7 @@ public class RecurringConceptsAdaptiveRandomForest extends AbstractClassifier im
         }
 
         public void saveCurrentConcept() {
+            // Snapshot the active tree at warning onset so an uncorrupted pre-drift copy can enter Concept History on drift.
             this.lastError = this.evaluator.getFractionIncorrectlyClassified();
             RCARFBaseLearner tmpConcept = new RCARFBaseLearner(
                     this.indexOriginal,
@@ -749,6 +761,7 @@ public class RecurringConceptsAdaptiveRandomForest extends AbstractClassifier im
         }
 
         public void startWarningWindow() {
+            // Attach this slot's warning window to all Concept History models and spawn a fresh background tree.
             this.bkgLearner = null;
             if (this.useRecurringLearner && conceptHistory != null) {
                 this.internalWindowEvaluator = null;
@@ -841,6 +854,7 @@ public class RecurringConceptsAdaptiveRandomForest extends AbstractClassifier im
         }
 
         public void selectNewActiveModel() {
+            // Compare applicable Concept History models against the background tree over the warning window.
             if (conceptHistory == null) {
                 return;
             }
@@ -983,6 +997,7 @@ public class RecurringConceptsAdaptiveRandomForest extends AbstractClassifier im
         }
 
         public synchronized void addConcept(Concept c) {
+            // Evict the least-used concept (breaking ties by oldest historyIndex) when LUFO capacity (-n) is reached.
             if (this.maxSize > 0 && this.historyList.size() >= this.maxSize) {
                 Integer victimKey = null;
                 int minUses = Integer.MAX_VALUE;
